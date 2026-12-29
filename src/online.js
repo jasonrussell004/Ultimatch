@@ -3,10 +3,12 @@
  *
  * Host-authoritative peer-to-peer architecture tailored for static GitHub Pages:
  * - No backend servers, accounts, or API keys required.
- * - Uses Trystero 0.27 (encrypted multi-relay WebRTC signaling) loaded lazily on demand.
+ * - Uses Trystero 0.27 (encrypted multi-relay WebRTC signaling) loaded lazily on demand,
+ *   with multi-CDN + Nostr/MQTT fallback and a same-browser BroadcastChannel bridge so
+ *   both cross-device internet play and same-browser multi-tab testing connect reliably.
  * - Host runs the pure rules engine (`src/engine.js`) and sends each player a sanitized state
  *   containing only the public board + that player's private hand.
- * - Supports browser refresh recovery for BOTH guests and the host via sessionStorage/localStorage.
+ * - Supports browser refresh recovery for BOTH guests and the host.
  */
 import {
   DEFAULT_MULTIPLAYER_RULES,
@@ -20,8 +22,15 @@ import {
   sanitizeStateForPlayer,
 } from './engine.js';
 
-export const TRYSTERO_CDN_URL = 'https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm';
-const APP_ID = 'ultimatch-web-v1';
+export const TRYSTERO_CANDIDATE_URLS = Object.freeze([
+  { label: 'Nostr (esm.run)', url: 'https://esm.run/trystero@0.27.0' },
+  { label: 'Nostr (jsDelivr)', url: 'https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm' },
+  { label: 'Nostr (esm.sh)', url: 'https://esm.sh/trystero@0.27.0' },
+  { label: 'MQTT (esm.run)', url: 'https://esm.run/@trystero-p2p/mqtt@0.27.0' },
+  { label: 'MQTT (jsDelivr)', url: 'https://cdn.jsdelivr.net/npm/@trystero-p2p/mqtt@0.27.0/+esm' },
+]);
+
+const APP_ID = 'jasonrussell004.github.io/ultimatch';
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const TAB_SESSION_KEY = 'ultimatch_online_tab_session_v1';
 const HOST_BACKUP_PREFIX = 'ultimatch_host_backup_v1_';
@@ -51,52 +60,202 @@ export function generateClientId() {
   return `u_${Math.random().toString(36).slice(2, 14)}`;
 }
 
+async function loadTrysteroModule() {
+  let lastErr = null;
+  for (const candidate of TRYSTERO_CANDIDATE_URLS) {
+    try {
+      const mod = await import(candidate.url);
+      if (typeof mod?.joinRoom === 'function') {
+        return { joinRoom: mod.joinRoom, getRelaySockets: mod.getRelaySockets, label: candidate.label };
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(
+    `Could not load WebRTC networking module from CDN (${lastErr?.message || 'network blocked'}).`
+  );
+}
+
 /**
- * Default browser Trystero 0.27 transport factory.
- * Loaded dynamically so Solitaire & Pass & Play make zero external network requests.
+ * Default browser hybrid transport:
+ * 1. Trystero 0.27 WebRTC for cross-device internet multiplayer (with multi-CDN fallback).
+ * 2. BroadcastChannel bridge for instant <5ms same-browser multi-tab connectivity.
  */
-export async function createTrysteroTransport(roomCode) {
-  const mod = await import(TRYSTERO_CDN_URL);
-  const joinRoom = mod.joinRoom;
-  if (typeof joinRoom !== 'function') {
-    throw new Error('Failed to load WebRTC peer transport.');
+export async function createTrysteroTransport(roomCode, onStatus = () => {}) {
+  const localTabId = `tab_${Math.random().toString(36).slice(2, 10)}`;
+  const joinCbs = new Set();
+  const leaveCbs = new Set();
+  const msgCbs = new Set();
+  const errCbs = new Set();
+  const knownPeers = new Set();
+  const rtcUnsubs = [];
+
+  let bc = null;
+  let rtcRoom = null;
+  let rtcAction = null;
+  let rtcSelfPeerId = null;
+  let transportLabel = 'Local tabs only';
+
+  const emitJoin = (prefixedId) => {
+    if (knownPeers.has(prefixedId)) return;
+    knownPeers.add(prefixedId);
+    joinCbs.forEach((cb) => cb(prefixedId));
+  };
+
+  const emitLeave = (prefixedId) => {
+    if (!knownPeers.has(prefixedId)) return;
+    knownPeers.delete(prefixedId);
+    leaveCbs.forEach((cb) => cb(prefixedId));
+  };
+
+  const emitMsg = (data, prefixedId) => {
+    msgCbs.forEach((cb) => cb(data, prefixedId));
+  };
+
+  // 1. Same-browser BroadcastChannel bridge (instant tab-to-tab testing on one device)
+  if (typeof BroadcastChannel !== 'undefined') {
+    bc = new BroadcastChannel(`ultimatch-local-${roomCode}`);
+    bc.onmessage = (event) => {
+      const env = event.data;
+      if (!env || env.from === localTabId) return;
+      if (env.to && env.to !== localTabId) return;
+      const peerKey = `bc:${env.from}`;
+      if (env.kind === 'bc-join') {
+        emitJoin(peerKey);
+        bc.postMessage({ kind: 'bc-here', from: localTabId, to: env.from });
+      } else if (env.kind === 'bc-here') {
+        emitJoin(peerKey);
+      } else if (env.kind === 'bc-leave') {
+        emitLeave(peerKey);
+      } else if (env.kind === 'bc-msg') {
+        emitJoin(peerKey);
+        emitMsg(env.data, peerKey);
+      }
+    };
+    bc.postMessage({ kind: 'bc-join', from: localTabId });
   }
 
-  const room = joinRoom(
-    {
-      appId: APP_ID,
-      // Fresh per-tab ephemeral WebRTC identity so even 2 tabs on 1 device work seamlessly;
-      // persistent player seats are tracked via our session/local clientId tokens.
-      identity: 'none',
-    },
-    `room-${roomCode}`
-  );
+  // 2. Internet WebRTC via Trystero 0.27
+  onStatus('Connecting to WebRTC signaling relays...');
+  try {
+    const { joinRoom, label } = await loadTrysteroModule();
+    transportLabel = label;
 
-  const self = await room.getSelf();
-  const action = room.makeAction('um');
+    rtcRoom = joinRoom(
+      {
+        appId: APP_ID,
+        identity: 'none',
+      },
+      `room-${roomCode}`
+    );
+
+    const self = await rtcRoom.getSelf();
+    rtcSelfPeerId = `rtc:${self.peerId}`;
+    rtcAction = rtcRoom.makeAction('um');
+
+    rtcUnsubs.push(
+      rtcRoom.onPeerJoin(({ peerId }) => emitJoin(`rtc:${peerId}`), { replay: true })
+    );
+    rtcUnsubs.push(rtcRoom.onPeerLeave(({ peerId }) => emitLeave(`rtc:${peerId}`)));
+    rtcUnsubs.push(
+      rtcRoom.onError((err) => {
+        errCbs.forEach((cb) => cb(err));
+      })
+    );
+    rtcUnsubs.push(
+      rtcAction.onMessage((data, { peerId }) => {
+        const key = `rtc:${peerId}`;
+        emitJoin(key);
+        emitMsg(data, key);
+      })
+    );
+    onStatus(`Online via ${label}`);
+  } catch (err) {
+    // If BroadcastChannel exists, keep local tabs working while surfacing the WebRTC warning
+    errCbs.forEach((cb) => cb(err));
+    if (!bc) {
+      throw err;
+    }
+    onStatus(`WebRTC unavailable (${err.message}); local same-browser tabs only`);
+  }
 
   return {
-    selfPeerId: self.peerId,
+    selfPeerId: rtcSelfPeerId || `bc:${localTabId}`,
+    transportLabel,
     onPeerJoin(cb) {
-      return room.onPeerJoin(({ peerId }) => cb(peerId), { replay: true });
+      joinCbs.add(cb);
+      for (const existing of knownPeers) {
+        setTimeout(() => cb(existing), 0);
+      }
+      return () => joinCbs.delete(cb);
     },
     onPeerLeave(cb) {
-      return room.onPeerLeave(({ peerId }) => cb(peerId));
+      leaveCbs.add(cb);
+      return () => leaveCbs.delete(cb);
     },
     onError(cb) {
-      return room.onError((err) => cb(err));
+      errCbs.add(cb);
+      return () => errCbs.delete(cb);
     },
     onMessage(cb) {
-      return action.onMessage((data, { peerId }) => cb(data, peerId));
+      msgCbs.add(cb);
+      return () => msgCbs.delete(cb);
     },
     async send(data, targetPeerId = null) {
       if (targetPeerId) {
-        return action.send(data, { target: targetPeerId });
+        if (targetPeerId.startsWith('bc:')) {
+          if (bc) {
+            bc.postMessage({
+              kind: 'bc-msg',
+              from: localTabId,
+              to: targetPeerId.slice(3),
+              data,
+            });
+          }
+          return;
+        }
+        if (targetPeerId.startsWith('rtc:') && rtcAction) {
+          return rtcAction.send(data, { target: targetPeerId.slice(4) });
+        }
+        return;
       }
-      return action.send(data);
+
+      // Broadcast over both channels
+      if (bc) {
+        bc.postMessage({ kind: 'bc-msg', from: localTabId, to: null, data });
+      }
+      if (rtcAction) {
+        await rtcAction.send(data);
+      }
     },
     async leave() {
-      await room.leave();
+      rtcUnsubs.forEach((fn) => {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      });
+      rtcUnsubs.length = 0;
+
+      if (bc) {
+        try {
+          bc.postMessage({ kind: 'bc-leave', from: localTabId });
+          bc.close();
+        } catch {
+          // ignore
+        }
+        bc = null;
+      }
+      if (rtcRoom) {
+        try {
+          await rtcRoom.leave();
+        } catch {
+          // ignore
+        }
+        rtcRoom = null;
+      }
     },
   };
 }
@@ -181,9 +340,10 @@ export class OnlineRoomController {
     this.clientId = null;
     this.playerName = '';
     this.status = 'idle'; // 'idle' | 'connecting' | 'lobby' | 'playing' | 'reconnecting'
+    this.transportInfo = '';
 
     // Host-owned state
-    this.seats = []; // Array<{ clientId, name, peerId, connected, isHost }>
+    this.seats = []; // Array<{ clientId, name, peerId, peerIds: Set<string>, connected, isHost }>
     this.rules = { ...DEFAULT_MULTIPLAYER_RULES };
     this.fullState = null;
     this.undoStack = [];
@@ -192,6 +352,7 @@ export class OnlineRoomController {
     // Guest-owned state
     this.hostPeerId = null;
     this.hostClientId = null;
+    this.guestSynced = false;
     this.viewerIndex = -1;
     this.lastSeq = -1;
     this.unsubs = [];
@@ -262,6 +423,7 @@ export class OnlineRoomController {
       role: this.role,
       roomCode: this.roomCode,
       detail,
+      transportInfo: this.transportInfo,
     });
   }
 
@@ -286,6 +448,7 @@ export class OnlineRoomController {
         clientId: s.clientId,
         name: s.name,
         peerId: null,
+        peerIds: new Set(),
         connected: s.clientId === this.clientId,
         isHost: Boolean(s.isHost),
       }));
@@ -295,6 +458,7 @@ export class OnlineRoomController {
           clientId: this.clientId,
           name: this.playerName,
           peerId: null,
+          peerIds: new Set(),
           connected: true,
           isHost: true,
         },
@@ -306,17 +470,21 @@ export class OnlineRoomController {
     this._saveHostBackup();
 
     try {
-      this.transport = await this.transportFactory(this.roomCode);
+      this.transport = await this.transportFactory(this.roomCode, (msg) => {
+        this.transportInfo = msg;
+        this._setStatus(this.status, msg);
+      });
     } catch (err) {
       this._setStatus('idle');
       this.onError(`Could not open room: ${err.message || err}`);
       throw err;
     }
 
-    // Bind host's own peerId
+    this.transportInfo = this.transport.transportLabel || 'Connected';
     const hostSeat = this.seats.find((s) => s.clientId === this.clientId);
     if (hostSeat) {
       hostSeat.peerId = this.transport.selfPeerId;
+      hostSeat.peerIds.add(this.transport.selfPeerId);
       hostSeat.connected = true;
     }
     this.viewerIndex = this.seats.findIndex((s) => s.clientId === this.clientId);
@@ -353,30 +521,35 @@ export class OnlineRoomController {
     this.clientId = clientId || generateClientId();
     this.hostPeerId = null;
     this.hostClientId = null;
+    this.guestSynced = false;
     this.viewerIndex = -1;
     this.lastSeq = -1;
 
-    this._setStatus('connecting', `Joining room ${code}...`);
+    this._setStatus('connecting', `Connecting to room ${code}...`);
     this._saveTabSession();
     this._saveGuestSeatHint();
 
     try {
-      this.transport = await this.transportFactory(this.roomCode);
+      this.transport = await this.transportFactory(this.roomCode, (msg) => {
+        this.transportInfo = msg;
+        this._setStatus(this.status, msg);
+      });
     } catch (err) {
       this._setStatus('idle');
       this.onError(`Could not join room: ${err.message || err}`);
       throw err;
     }
 
+    this.transportInfo = this.transport.transportLabel || 'Connected';
     this._attachGuestListeners();
 
-    // Send hello right away and periodically until Host replies
+    // Send hello right away and keep retrying until Host confirms with lobby-sync or state-sync
     this._sendGuestHello();
     this.helloTimer = setInterval(() => {
-      if (!this.hostPeerId && this.transport) {
+      if (!this.guestSynced && this.transport) {
         this._sendGuestHello();
       }
-    }, 1800);
+    }, 1200);
 
     return { roomCode: this.roomCode, clientId: this.clientId };
   }
@@ -421,6 +594,7 @@ export class OnlineRoomController {
     this.role = null;
     this.roomCode = null;
     this.hostPeerId = null;
+    this.guestSynced = false;
     this.fullState = null;
     this.seats = [];
     this.viewerIndex = -1;
@@ -442,8 +616,13 @@ export class OnlineRoomController {
 
     this.unsubs.push(
       this.transport.onPeerLeave((peerId) => {
-        const seat = this.seats.find((s) => s.peerId === peerId);
+        const seat = this.seats.find((s) => s.peerIds?.has(peerId) || s.peerId === peerId);
         if (!seat) return;
+        seat.peerIds?.delete(peerId);
+        if (seat.peerIds && seat.peerIds.size > 0) {
+          seat.peerId = [...seat.peerIds][0];
+          return;
+        }
         seat.connected = false;
         seat.peerId = null;
         this.onToast(`${seat.name} disconnected (they can refresh to rejoin).`);
@@ -480,11 +659,16 @@ export class OnlineRoomController {
     const incomingName = String(msg.name || 'Player').trim().slice(0, 18) || 'Player';
     if (!incomingId) return;
 
-    // Existing seat reconnecting (e.g., after a browser refresh or Host refresh!)
+    // Existing seat reconnecting (or second channel like WebRTC + BroadcastChannel for same tab)
     const existingIdx = this.seats.findIndex((s) => s.clientId === incomingId);
     if (existingIdx !== -1) {
       const seat = this.seats[existingIdx];
-      seat.peerId = peerId;
+      if (!seat.peerIds) seat.peerIds = new Set();
+      seat.peerIds.add(peerId);
+      // Prefer WebRTC peerId when available, otherwise use whatever connected
+      if (!seat.peerId || peerId.startsWith('rtc:')) {
+        seat.peerId = peerId;
+      }
       seat.connected = true;
       if (!this.fullState && incomingName) {
         seat.name = incomingName;
@@ -492,15 +676,14 @@ export class OnlineRoomController {
       this._saveHostBackup();
 
       if (this.fullState) {
-        this._sendStateToSeat(existingIdx);
+        this._sendStateToSeat(existingIdx, peerId);
         this._broadcastGameState();
       } else {
-        this._broadcastLobby();
+        this._broadcastLobby(peerId);
       }
       return;
     }
 
-    // New player attempting to join after game already started
     if (this.fullState) {
       this._safeSend(
         { type: 'error', message: 'This game is already in progress. Ask the host for a new deal!' },
@@ -518,17 +701,15 @@ export class OnlineRoomController {
       clientId: incomingId,
       name: incomingName,
       peerId,
+      peerIds: new Set([peerId]),
       connected: true,
       isHost: false,
     });
     this._saveHostBackup();
     this.onToast(`${incomingName} joined room ${this.roomCode}!`);
-    this._broadcastLobby();
+    this._broadcastLobby(peerId);
   }
 
-  /**
-   * Host updates lobby rules before dealing.
-   */
   updateLobbyRules(rules) {
     if (this.role !== 'host' || this.fullState) return;
     this.rules = { ...DEFAULT_MULTIPLAYER_RULES, ...rules };
@@ -536,15 +717,12 @@ export class OnlineRoomController {
     this._broadcastLobby();
   }
 
-  /**
-   * Host starts or redeals the multiplayer game for all seated players.
-   */
   startOnlineGame(rulesOverride = null) {
     if (this.role !== 'host') {
       throw new Error('Only the room host can deal the game.');
     }
     if (this.seats.length < 2) {
-      throw new Error('Wait for at least 1 other player to join (2–5 players).');
+      throw new Error('Need at least 2 players in the room to deal.');
     }
     if (rulesOverride) {
       this.rules = { ...DEFAULT_MULTIPLAYER_RULES, ...rulesOverride };
@@ -564,9 +742,6 @@ export class OnlineRoomController {
     this._broadcastGameState();
   }
 
-  /**
-   * Host returns room to lobby (e.g., to add/remove players).
-   */
   returnToLobby() {
     if (this.role !== 'host') return;
     this.fullState = null;
@@ -687,24 +862,30 @@ export class OnlineRoomController {
     }));
   }
 
-  _broadcastLobby() {
-    const lobby = {
+  _broadcastLobby(targetPeerId = null) {
+    const seatsSnapshot = this._publicSeatsSnapshot();
+    const localLobby = {
       type: 'lobby-sync',
       roomCode: this.roomCode,
       hostClientId: this.clientId,
-      seats: this._publicSeatsSnapshot(),
+      seats: seatsSnapshot,
       rules: this.rules,
       viewerIndex: this.viewerIndex,
       isHost: true,
     };
-    this.onLobbyUpdate(lobby);
-    this._safeSend({
+    this.onLobbyUpdate(localLobby);
+
+    const wirePayload = {
       type: 'lobby-sync',
       roomCode: this.roomCode,
       hostClientId: this.clientId,
-      seats: lobby.seats,
+      seats: seatsSnapshot,
       rules: this.rules,
-    });
+    };
+    if (targetPeerId) {
+      this._safeSend(wirePayload, targetPeerId);
+    }
+    this._safeSend(wirePayload);
   }
 
   _emitHostView() {
@@ -721,9 +902,10 @@ export class OnlineRoomController {
     });
   }
 
-  _sendStateToSeat(seatIdx) {
+  _sendStateToSeat(seatIdx, explicitPeerId = null) {
     const seat = this.seats[seatIdx];
-    if (!seat || !seat.connected || !seat.peerId || seat.clientId === this.clientId) return;
+    const destPeerId = explicitPeerId || seat?.peerId;
+    if (!seat || !seat.connected || !destPeerId || seat.clientId === this.clientId) return;
     const sanitized = sanitizeStateForPlayer(this.fullState, seatIdx);
     this._safeSend(
       {
@@ -735,7 +917,7 @@ export class OnlineRoomController {
         state: sanitized,
         seq: this.seq,
       },
-      seat.peerId
+      destPeerId
     );
   }
 
@@ -752,7 +934,6 @@ export class OnlineRoomController {
   _attachGuestListeners() {
     this.unsubs.push(
       this.transport.onPeerJoin((peerId) => {
-        // Send hello to newly seen peers so we find the Host immediately
         this._safeSend(
           { type: 'hello', clientId: this.clientId, name: this.playerName },
           peerId
@@ -764,6 +945,7 @@ export class OnlineRoomController {
       this.transport.onPeerLeave((peerId) => {
         if (peerId === this.hostPeerId) {
           this.hostPeerId = null;
+          this.guestSynced = false;
           this._setStatus('reconnecting', 'Host disconnected — waiting to reconnect...');
           this.onToast('Reconnecting to host...');
         }
@@ -789,6 +971,7 @@ export class OnlineRoomController {
         } else if (msg.type === 'lobby-sync') {
           this.hostPeerId = peerId;
           this.hostClientId = msg.hostClientId;
+          this.guestSynced = true;
           this.seats = msg.seats || [];
           this.rules = msg.rules || this.rules;
           this.viewerIndex = this.seats.findIndex((s) => s.clientId === this.clientId);
@@ -804,6 +987,7 @@ export class OnlineRoomController {
         } else if (msg.type === 'state-sync') {
           this.hostPeerId = peerId;
           this.hostClientId = msg.hostClientId;
+          this.guestSynced = true;
           this.seats = msg.seats || [];
           this.viewerIndex = msg.viewerIndex;
           if (msg.seq >= this.lastSeq) {
@@ -829,7 +1013,10 @@ export class OnlineRoomController {
   }
 
   _sendGuestHello() {
-    this._safeSend({ type: 'hello', clientId: this.clientId, name: this.playerName });
+    this._safeSend(
+      { type: 'hello', clientId: this.clientId, name: this.playerName },
+      this.hostPeerId || null
+    );
   }
 
   /* ========================================================================

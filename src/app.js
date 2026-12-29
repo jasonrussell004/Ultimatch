@@ -173,6 +173,9 @@ const el = {
   btnStartMultiplayer: document.getElementById('btn-start-multiplayer'),
   onlinePlayerName: document.getElementById('online-player-name'),
   onlineRoomCode: document.getElementById('online-room-code'),
+  onlineSetupStatus: document.getElementById('online-setup-status'),
+  onlineRestoreRow: document.getElementById('online-restore-row'),
+  btnOnlineRestoreHost: document.getElementById('btn-online-restore-host'),
   btnOnlineHost: document.getElementById('btn-online-host'),
   btnOnlineJoin: document.getElementById('btn-online-join'),
   // Online Lobby Modal
@@ -180,6 +183,7 @@ const el = {
   lobbyTitle: document.getElementById('lobby-modal-title'),
   lobbySubtitle: document.getElementById('lobby-modal-subtitle'),
   lobbyRoomCode: document.getElementById('lobby-room-code'),
+  lobbyConnStatus: document.getElementById('lobby-conn-status'),
   lobbyPlayerCount: document.getElementById('lobby-player-count'),
   lobbySeatsList: document.getElementById('lobby-seats-list'),
   lobbyRulesSection: document.getElementById('lobby-rules-section'),
@@ -456,6 +460,25 @@ function canTeammateOfferOnline() {
 /* ==========================================================================
    Online Room Lifecycle (WebRTC via OnlineRoomController)
    ========================================================================== */
+function setOnlineSetupStatus(message = '', variant = 'info') {
+  if (!message) {
+    el.onlineSetupStatus.classList.add('hidden');
+    el.onlineSetupStatus.textContent = '';
+    return;
+  }
+  el.onlineSetupStatus.textContent = message;
+  el.onlineSetupStatus.className = 'online-inline-status';
+  if (variant === 'error') el.onlineSetupStatus.classList.add('is-error');
+  else if (variant === 'warn') el.onlineSetupStatus.classList.add('is-warn');
+}
+
+function setOnlineButtonsBusy(busy, mode = 'host') {
+  el.btnOnlineHost.disabled = busy;
+  el.btnOnlineJoin.disabled = busy;
+  el.btnOnlineHost.textContent = busy && mode === 'host' ? 'Creating Room...' : 'Create Online Room';
+  el.btnOnlineJoin.textContent = busy && mode === 'join' ? 'Joining...' : 'Join';
+}
+
 function ensureOnlineController() {
   if (online.controller) return online.controller;
   online.controller = new OnlineRoomController({
@@ -466,7 +489,9 @@ function ensureOnlineController() {
     onToast: (msg) => showToast(msg, 'default', 2400),
     onError: (msg) => {
       sound.playError();
-      showToast(msg, 'default', 3000);
+      setOnlineSetupStatus(msg, 'error');
+      showToast(msg, 'default', 3200);
+      renderLobbyModal();
     },
   });
   return online.controller;
@@ -505,6 +530,8 @@ async function hostOnlineRoom(displayName, restoreBackup = null) {
   savePrefs();
 
   const ctrl = ensureOnlineController();
+  setOnlineButtonsBusy(true, 'host');
+  setOnlineSetupStatus('Opening room and connecting to WebRTC relays...', 'warn');
   try {
     online.active = true;
     online.isHost = true;
@@ -516,13 +543,21 @@ async function hostOnlineRoom(displayName, restoreBackup = null) {
     });
     online.roomCode = roomCode;
     setUrlRoomCode(roomCode);
+    setOnlineSetupStatus('');
     closeModal(el.modalSetup);
     if (!restoreBackup?.fullState) {
       online.inLobby = true;
+      renderLobbyModal();
       openModal(el.modalLobby);
     }
-  } catch {
+  } catch (err) {
     online.active = false;
+    setOnlineSetupStatus(
+      `Could not create online room: ${err?.message || 'Connection failed. Check your network or try again.'}`,
+      'error'
+    );
+  } finally {
+    setOnlineButtonsBusy(false);
   }
 }
 
@@ -530,6 +565,7 @@ async function joinOnlineRoom(roomCode, displayName, savedClientId = null) {
   const code = normalizeRoomCode(roomCode);
   if (code.length < 4) {
     sound.playError();
+    setOnlineSetupStatus('Enter a valid 4-character room code (e.g. K7M2).', 'error');
     showToast('Enter a 4-character room code.', 'default', 2200);
     return;
   }
@@ -538,13 +574,17 @@ async function joinOnlineRoom(roomCode, displayName, savedClientId = null) {
   savePrefs();
 
   const ctrl = ensureOnlineController();
+  setOnlineButtonsBusy(true, 'join');
+  setOnlineSetupStatus(`Joining room ${code}...`, 'warn');
   try {
     online.active = true;
     online.isHost = false;
     online.roomCode = code;
     online.inLobby = true;
+    online.seats = [];
     online.lastSeq = -1;
     setUrlRoomCode(code);
+    setOnlineSetupStatus('');
     closeModal(el.modalSetup);
     renderLobbyModal();
     openModal(el.modalLobby);
@@ -554,15 +594,22 @@ async function joinOnlineRoom(roomCode, displayName, savedClientId = null) {
       playerName: name,
       clientId: savedClientId,
     });
-  } catch {
+  } catch (err) {
     online.active = false;
     closeModal(el.modalLobby);
+    openModal(el.modalSetup);
+    setOnlineSetupStatus(
+      `Could not join room ${code}: ${err?.message || 'Connection failed.'}`,
+      'error'
+    );
+  } finally {
+    setOnlineButtonsBusy(false);
   }
 }
 
-function handleOnlineConnectionChange({ status, roomCode, detail }) {
+function handleOnlineConnectionChange({ status, roomCode, detail, transportInfo }) {
   online.connectionStatus = status;
-  online.connectionDetail = detail || '';
+  online.connectionDetail = detail || transportInfo || '';
   if (roomCode) online.roomCode = roomCode;
   renderOnlineBanner();
   renderLobbyModal();
@@ -1917,8 +1964,18 @@ function openSetupModal(preferredMode = null, prefillRoomCode = null) {
   el.optPrivacyCurtain.checked = lastConfig.usePrivacyCurtain !== false;
 
   el.onlinePlayerName.value = lastConfig.onlineDisplayName || lastConfig.playerNames[0] || 'Player 1';
+  setOnlineSetupStatus('');
   if (prefillRoomCode) {
-    el.onlineRoomCode.value = normalizeRoomCode(prefillRoomCode);
+    const cleanCode = normalizeRoomCode(prefillRoomCode);
+    el.onlineRoomCode.value = cleanCode;
+    const backup = readHostBackup(cleanCode);
+    el.onlineRestoreRow.classList.toggle('hidden', !backup);
+    if (backup) {
+      el.btnOnlineRestoreHost.textContent = `Restore Closed Host Room (${cleanCode})`;
+      el.btnOnlineRestoreHost.dataset.restoreCode = cleanCode;
+    }
+  } else {
+    el.onlineRestoreRow.classList.add('hidden');
   }
 
   renderSetupModalState();
@@ -1978,6 +2035,27 @@ function renderLobbyModal() {
       ? 'Share the invite link or room code with 1–4 friends, then click Deal Game.'
       : 'Connected! Waiting for the host to start the game...'
     : 'Game is live! Anyone who refreshes can rejoin automatically with this room link.';
+
+  // Clear inline connection & readiness status
+  const transportNote = online.controller?.transportInfo ? ` (${online.controller.transportInfo})` : '';
+  el.lobbyConnStatus.className = 'online-inline-status';
+  if (online.connectionStatus === 'connecting') {
+    el.lobbyConnStatus.classList.add('is-warn');
+    el.lobbyConnStatus.textContent = online.connectionDetail || `Connecting to room ${online.roomCode}...`;
+  } else if (online.connectionStatus === 'reconnecting') {
+    el.lobbyConnStatus.classList.add('is-warn');
+    el.lobbyConnStatus.textContent = 'Host disconnected — waiting to reconnect automatically...';
+  } else if (online.isHost && online.seats.length < 2) {
+    el.lobbyConnStatus.classList.add('is-warn');
+    el.lobbyConnStatus.textContent = `Room open${transportNote}. Share the invite link or open it in another tab/device — Deal Game enables as soon as 2+ players are in the room.`;
+  } else if (online.isHost) {
+    el.lobbyConnStatus.textContent = `Ready${transportNote}! ${online.seats.length} players connected — click Deal below to begin.`;
+  } else if (online.seats.length === 0) {
+    el.lobbyConnStatus.classList.add('is-warn');
+    el.lobbyConnStatus.textContent = `Looking for host of room ${online.roomCode}${transportNote}... Make sure the host still has the room open.`;
+  } else {
+    el.lobbyConnStatus.textContent = `Connected to ${online.seats[0]?.name || 'Host'}'s room${transportNote}. Waiting for host to deal...`;
+  }
 
   el.lobbySeatsList.innerHTML = '';
   if (online.seats.length === 0) {
@@ -2523,7 +2601,7 @@ function showGameOverModal(won) {
     el.gameoverTitle.textContent = isMulti ? 'Team Victory!' : 'Pyramid Cleared!';
     el.gameoverSubtitle.textContent = isMulti
       ? `Incredible teamwork! All ${gameState.players.length} players worked together to clear the entire ${gameState.rows}-row pyramid.`
-      : 'Brilliant matching! You removed every card from the pyramid to win Ultimatch Solitaire.';
+      : 'Brilliant matching! You removed every card from the pyramid to win Ultimatch.';
     el.btnGameOverUndo.classList.add('hidden');
   } else {
     el.gameoverTitle.textContent = isMulti ? 'Everyone Passed' : 'Out of Matches';
@@ -2702,8 +2780,22 @@ function bindEvents() {
 
   el.btnOnlineJoin.addEventListener('click', () => {
     const code = normalizeRoomCode(el.onlineRoomCode.value);
-    const savedSeat = readGuestSeatHint(code);
-    joinOnlineRoom(code, el.onlinePlayerName.value, savedSeat?.clientId || null);
+    const tabSession = readTabSession();
+    // Only reuse a saved clientId automatically if THIS exact tab was previously in this room.
+    // Fresh tabs always get a distinct clientId so two tabs on one device never collide!
+    const sameTabClientId =
+      tabSession?.role === 'guest' && tabSession.roomCode === code ? tabSession.clientId : null;
+    joinOnlineRoom(code, el.onlinePlayerName.value, sameTabClientId);
+  });
+
+  el.btnOnlineRestoreHost.addEventListener('click', () => {
+    const code = normalizeRoomCode(el.btnOnlineRestoreHost.dataset.restoreCode || el.onlineRoomCode.value);
+    const backup = readHostBackup(code);
+    if (!backup) {
+      setOnlineSetupStatus('No saved host backup found for that room.', 'error');
+      return;
+    }
+    hostOnlineRoom(el.onlinePlayerName.value || backup.seats?.[0]?.name || 'Host', backup);
   });
 
   el.onlineRoomCode.addEventListener('keydown', (e) => {
@@ -2908,15 +3000,10 @@ function init() {
   }
 
   // 3. Opened a shared invite link (?room=XXXX) in a fresh tab!
+  // Always open the Join screen (never auto-hijack a host backup from another open tab!)
   if (urlRoom.length >= 4) {
-    const hostBackup = readHostBackup(urlRoom);
-    if (hostBackup) {
-      showToast(`Restoring your hosted room ${urlRoom}...`, 'default', 2200);
-      hostOnlineRoom(hostBackup.seats?.[0]?.name || lastConfig.onlineDisplayName, hostBackup);
-      return;
-    }
     const guestHint = readGuestSeatHint(urlRoom);
-    if (guestHint?.playerName) {
+    if (guestHint?.playerName && !readHostBackup(urlRoom)) {
       lastConfig.onlineDisplayName = guestHint.playerName;
     }
     openSetupModal('online', urlRoom);

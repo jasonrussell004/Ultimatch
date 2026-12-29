@@ -1,6 +1,6 @@
-# Ultimatch — Web Edition (Solitaire, Pass & Play, & Online P2P)
+# Ultimatch
 
-A responsive web-based implementation of the **Ultimatch** card game (originally designed by Anne-Marie De Witt & Justin De Witt, published by Fireside Games), featuring **Solitaire**, **2–5 Player Pass & Play**, and **Zero-Backend Online Multiplayer** over WebRTC — hosted 100% statically on GitHub Pages.
+A responsive web-based implementation of the **Ultimatch** card game (originally designed by Anne-Marie De Witt & Justin De Witt, published by Fireside Games), featuring **Solo**, **2–5 Player Pass & Play**, and **Zero-Backend Online Multiplayer** over WebRTC — hosted 100% statically on GitHub Pages.
 
 ## Play Online
 

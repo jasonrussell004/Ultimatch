@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Ultimatch Solitaire — Modern Studio Tabletop Design System
+   Ultimatch — Modern Studio Tabletop Design System
    Warm Botanical Felt & Ivory Card Stock Aesthetic
    ========================================================================== */
 
@@ -307,7 +307,7 @@ button:focus-visible,
   bottom: 16px;
   left: 50%;
   transform: translateX(-50%) translateY(14px);
-  z-index: 45;
+  z-index: 120;
   pointer-events: none;
   opacity: 0;
   padding: 9px 18px;
@@ -2340,6 +2340,29 @@ kbd {
   font-size: 0.83rem;
   font-weight: 600;
   color: var(--ink-primary);
+}
+
+.online-inline-status {
+  padding: 8px 12px;
+  border-radius: 10px;
+  margin-bottom: 12px;
+  background: rgba(93, 211, 158, 0.12);
+  border: 1px solid rgba(93, 211, 158, 0.34);
+  color: var(--ink-primary);
+  font-size: 0.81rem;
+  line-height: 1.4;
+}
+
+.online-inline-status.is-error {
+  background: rgba(242, 121, 121, 0.15);
+  border-color: rgba(242, 121, 121, 0.45);
+  color: #ffc9c9;
+}
+
+.online-inline-status.is-warn {
+  background: rgba(235, 185, 85, 0.14);
+  border-color: rgba(235, 185, 85, 0.42);
+  color: var(--accent-gold);
 }
 
 .online-banner-dot {

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Web-based Ultimatch card game (Solitaire mode) ready for GitHub Pages.",
+  "description": "Web-based Ultimatch card game (Solo, Pass & Play, and Online Multiplayer) hosted on GitHub Pages.",
   "scripts": {
     "test": "node --test tests/*.test.js"
   }
