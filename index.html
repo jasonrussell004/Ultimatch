@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ultimatch — Solitaire Card Game</title>
+  <meta name="description" content="Play Ultimatch Solitaire online. Clear the 5-row pyramid by matching numbers, colors, arithmetic, and additive color mixing to score Ultimatches.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23182A23'/%3E%3Crect x='10' y='8' width='44' height='48' rx='7' fill='%23FFFDF9'/%3E%3Crect x='14' y='12' width='36' height='40' rx='4' fill='%23EC721E'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='28' fill='%23FFFFFF'%3E5%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Fredoka:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="tabletop" id="app-root">
+    <!-- Top Header Bar -->
+    <header class="topbar" aria-label="Game controls and status">
+      <div class="brand">
+        <div class="brand-emblem" aria-hidden="true">
+          <span class="emblem-stripe s-red"></span>
+          <span class="emblem-stripe s-orange"></span>
+          <span class="emblem-stripe s-yellow"></span>
+          <span class="emblem-stripe s-green"></span>
+          <span class="emblem-stripe s-blue"></span>
+          <span class="emblem-stripe s-purple"></span>
+        </div>
+        <div class="brand-text">
+          <h1 class="brand-title">ULTIMATCH</h1>
+          <span class="brand-mode">Solitaire</span>
+        </div>
+      </div>
+
+      <div class="hud-stats" aria-live="polite">
+        <div class="hud-pill" title="Remaining cards in the pyramid">
+          <span class="hud-label">Pyramid</span>
+          <strong class="hud-value" id="stat-pyramid">15 / 15</strong>
+        </div>
+        <div class="hud-pill" title="Ultimatches scored this game">
+          <span class="hud-label">Ultimatches</span>
+          <strong class="hud-value hud-gold" id="stat-ultimatches">0</strong>
+        </div>
+        <div class="hud-pill hud-pill-optional" title="Current turn number">
+          <span class="hud-label">Turn</span>
+          <strong class="hud-value" id="stat-turn">1</strong>
+        </div>
+      </div>
+
+      <nav class="topbar-actions" aria-label="Game menu">
+        <button type="button" class="icon-btn" id="btn-rules" aria-label="Rules and Player Aid" title="Rules & Player Aid (?)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+          <span>Rules</span>
+        </button>
+        <button type="button" class="icon-btn" id="btn-stats" aria-label="Statistics" title="Solitaire Statistics">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 20V10"/>
+            <path d="M12 20V4"/>
+            <path d="M6 20v-6"/>
+          </svg>
+          <span>Stats</span>
+        </button>
+        <button type="button" class="icon-btn icon-only" id="btn-sound" aria-label="Toggle sound effects" aria-pressed="true" title="Toggle sound">
+          <svg id="icon-sound-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+          <svg id="icon-sound-off" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <line x1="23" y1="9" x2="17" y2="15"/>
+            <line x1="17" y1="9" x2="23" y2="15"/>
+          </svg>
+        </button>
+        <button type="button" class="btn-new-deal" id="btn-new-game" title="Deal a fresh game (N)">
+          New Deal
+        </button>
+      </nav>
+    </header>
+
+    <!-- Main Felt Play Area -->
+    <main class="play-area">
+      <!-- Floating Celebration / Feedback Toast -->
+      <div class="toast-banner" id="toast-banner" role="status" aria-live="polite"></div>
+
+      <!-- Board Row: Left Piles + Center Pyramid + Right Color Aid -->
+      <section class="board-stage" aria-label="Pyramid and card piles">
+        <!-- Draw & Discard Piles -->
+        <aside class="piles-rail" aria-label="Draw and discard piles">
+          <div class="pile-group">
+            <div class="pile-slot" id="draw-pile-visual" aria-label="Draw pile">
+              <div class="pile-empty-ring"><span>Empty</span></div>
+            </div>
+            <div class="pile-caption">
+              <span class="pile-name">Draw</span>
+              <span class="pile-count" id="draw-count">20</span>
+            </div>
+          </div>
+
+          <div class="pile-group">
+            <button type="button" class="pile-slot pile-clickable" id="btn-discard-pile" aria-label="Inspect discard pile" title="Click to view discarded cards">
+              <div class="pile-empty-ring"><span>Discard</span></div>
+            </button>
+            <div class="pile-caption">
+              <span class="pile-name">Discard</span>
+              <span class="pile-count" id="discard-count">0</span>
+            </div>
+          </div>
+        </aside>
+
+        <!-- 5-Row Pyramid -->
+        <div class="pyramid-stage" id="pyramid-stage" role="region" aria-label="5-row card pyramid">
+          <!-- Rendered dynamically by app.js -->
+        </div>
+
+        <!-- Subtle Color Mixing Quick Reference (Desktop Right Rail) -->
+        <aside class="color-aid-rail" aria-label="Color mixing reference">
+          <h2 class="aid-heading">Color Mix</h2>
+          <p class="aid-sub">Additive only</p>
+          <ul class="aid-list">
+            <li class="aid-recipe">
+              <span class="swatch-dot sw-red" title="Red"></span>
+              <span class="aid-op">+</span>
+              <span class="swatch-dot sw-yellow" title="Yellow"></span>
+              <span class="aid-op">=</span>
+              <span class="swatch-pill sw-orange">Orange</span>
+            </li>
+            <li class="aid-recipe">
+              <span class="swatch-dot sw-yellow" title="Yellow"></span>
+              <span class="aid-op">+</span>
+              <span class="swatch-dot sw-blue" title="Blue"></span>
+              <span class="aid-op">=</span>
+              <span class="swatch-pill sw-green">Green</span>
+            </li>
+            <li class="aid-recipe">
+              <span class="swatch-dot sw-red" title="Red"></span>
+              <span class="aid-op">+</span>
+              <span class="swatch-dot sw-blue" title="Blue"></span>
+              <span class="aid-op">=</span>
+              <span class="swatch-pill sw-purple">Purple</span>
+            </li>
+          </ul>
+          <div class="aid-divider"></div>
+          <div class="aid-ulti-note">
+            <strong>ULTIMATCH!</strong>
+            <span>Match <em>both</em> number &amp; color with 2 cards to draw <strong>+2</strong> into your hand.</span>
+          </div>
+        </aside>
+      </section>
+
+      <!-- Action & Match Evaluation Bar -->
+      <section class="action-dock" aria-label="Current match selection">
+        <div class="action-status" id="match-feedback" aria-live="polite">
+          <span class="status-prompt">Select 1 or 2 hand cards and a faceup pyramid card to make a match.</span>
+        </div>
+
+        <div class="action-buttons">
+          <button type="button" class="btn-play" id="btn-play-match" disabled>
+            Play Match
+          </button>
+          <button type="button" class="btn-secondary" id="btn-clear-selection" disabled title="Clear selection (Esc)">
+            Clear
+          </button>
+          <button type="button" class="btn-secondary" id="btn-undo" disabled title="Undo last move (Z)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7v6h6"/>
+              <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>
+            </svg>
+            Undo
+          </button>
+          <button type="button" class="btn-secondary" id="btn-hint" title="Highlight a strong move (H)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 18h6"/>
+              <path d="M10 22h4"/>
+              <path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>
+            </svg>
+            Hint
+          </button>
+        </div>
+      </section>
+
+      <!-- Player Hand Dock -->
+      <section class="hand-dock" aria-label="Your hand">
+        <div class="hand-header">
+          <div class="hand-meta">
+            <h2 class="hand-title">Your Hand</h2>
+            <span class="hand-badge" id="hand-count">13 cards</span>
+            <span class="hand-selection-note" id="hand-selected-note"></span>
+          </div>
+          <div class="hand-controls">
+            <div class="sort-toggle" role="group" aria-label="Sort hand">
+              <button type="button" class="sort-btn active" id="btn-sort-color" data-sort="color">By Color</button>
+              <button type="button" class="sort-btn" id="btn-sort-number" data-sort="number">By Number</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hand-tray" id="hand-tray" role="list" aria-label="Cards in your hand">
+          <!-- Rendered dynamically by app.js -->
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Rules & Player Aid Modal -->
+  <div class="modal-backdrop hidden" id="modal-rules" role="dialog" aria-modal="true" aria-labelledby="rules-modal-title">
+    <div class="modal-sheet modal-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="rules-modal-title">Ultimatch Solitaire — Rules &amp; Player Aid</h2>
+          <p class="modal-subtitle">Based on the official Fireside Games rulebook</p>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="modal-rules" aria-label="Close rules">&times;</button>
+      </div>
+      <div class="modal-body rules-grid">
+        <div class="rules-block">
+          <h3>Objective &amp; Setup</h3>
+          <p>Clear every card from the <strong>5-row pyramid (15 cards)</strong> before you run out of valid matches. The deck has <strong>48 unique cards</strong> (Red, Orange, Yellow, Green, Blue, Purple numbered 1–8).</p>
+          <ul>
+            <li>You start with <strong>13 cards</strong> in your hand and <strong>20 cards</strong> in the draw pile.</li>
+            <li>The bottom row of the pyramid starts faceup. Upper cards flip faceup once <strong>both</strong> cards overlapping them below are removed.</li>
+            <li>In solitaire mode, there is <strong>no alta-hand, no trading, and no passing</strong>. If you cannot make a match, the game ends in a loss.</li>
+          </ul>
+        </div>
+
+        <div class="rules-block">
+          <h3>Ways to Make a Match</h3>
+          <p>Play <strong>1 card</strong> from your hand matching a faceup pyramid card by:</p>
+          <ul>
+            <li><strong>Same number</strong> (any color) — e.g. Green 5 matches Orange 5</li>
+            <li><strong>Same color</strong> (any number) — e.g. Orange 3 matches Orange 5</li>
+          </ul>
+          <p>Or play <strong>2 cards</strong> from your hand that have:</p>
+          <ul>
+            <li><strong>Addition:</strong> numbers add to the target (e.g. 2 + 3 = 5, any colors)</li>
+            <li><strong>Subtraction:</strong> difference equals the target (e.g. 7 − 2 = 5, any colors)</li>
+            <li><strong>Color Mixing:</strong> two primary colors mix additively to create a secondary target color (any numbers):
+              <div class="inline-mixes">
+                <span class="swatch-pill sw-orange">Red + Yellow = Orange</span>
+                <span class="swatch-pill sw-green">Yellow + Blue = Green</span>
+                <span class="swatch-pill sw-purple">Red + Blue = Purple</span>
+              </div>
+              <em>Additive only — you cannot subtract colors (Green − Yellow ≠ Blue).</em>
+            </li>
+          </ul>
+        </div>
+
+        <div class="rules-block rules-block-gold">
+          <h3>★ Scoring an ULTIMATCH! (+2 Cards)</h3>
+          <p>Match <strong>both the number AND the color</strong> of a faceup pyramid card using 2 cards:</p>
+          <ul>
+            <li><strong>Same color pair + math:</strong> e.g. <em>Orange 1 + Orange 4</em> → Orange 5, or <em>Blue 8 − Blue 2</em> → Blue 6.</li>
+            <li><strong>Primary color mix + math:</strong> e.g. <em>Yellow 8 − Red 3</em> → Orange 5 (primaries still mix whether adding or subtracting!).</li>
+          </ul>
+          <p><strong>Reward:</strong> Draw <strong>2 cards</strong> from the draw pile and add both to your hand. If the draw pile empties, the discard pile is automatically reshuffled.</p>
+        </div>
+
+        <div class="rules-block">
+          <h3>Shortcuts &amp; Controls</h3>
+          <ul class="shortcut-list">
+            <li><kbd>Click</kbd> Select 1–2 hand cards &amp; 1 faceup pyramid card (in any order)</li>
+            <li><kbd>Double-Click</kbd> Quick-play a 1-card match onto a target card</li>
+            <li><kbd>Enter</kbd> Play the currently selected match</li>
+            <li><kbd>Esc</kbd> Clear selection</li>
+            <li><kbd>Z</kbd> Undo last move &nbsp;·&nbsp; <kbd>H</kbd> Show Hint &nbsp;·&nbsp; <kbd>S</kbd> Toggle Sort</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Discard Pile Modal -->
+  <div class="modal-backdrop hidden" id="modal-discard" role="dialog" aria-modal="true" aria-labelledby="discard-modal-title">
+    <div class="modal-sheet modal-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="discard-modal-title">Discard Pile</h2>
+          <p class="modal-subtitle" id="discard-modal-subtitle">0 cards discarded</p>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="modal-discard" aria-label="Close discard pile">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="discard-grid" id="discard-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stats Modal -->
+  <div class="modal-backdrop hidden" id="modal-stats" role="dialog" aria-modal="true" aria-labelledby="stats-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h2 id="stats-modal-title">Solitaire Statistics</h2>
+          <p class="modal-subtitle">Saved locally in your browser</p>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="modal-stats" aria-label="Close statistics">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="stats-summary-grid" id="stats-summary-grid"></div>
+        <div class="modal-footer-row">
+          <button type="button" class="btn-secondary btn-danger-subtle" id="btn-reset-stats">Reset Stats</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Game Over (Victory / Defeat) Modal -->
+  <div class="modal-backdrop hidden" id="modal-gameover" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
+    <div class="modal-sheet modal-gameover-sheet">
+      <div class="gameover-badge" id="gameover-badge" aria-hidden="true"></div>
+      <h2 id="gameover-title">Pyramid Cleared!</h2>
+      <p class="gameover-subtitle" id="gameover-subtitle"></p>
+      <div class="gameover-metrics" id="gameover-metrics"></div>
+      <div class="gameover-actions">
+        <button type="button" class="btn-play" id="btn-play-again">Deal New Game</button>
+        <button type="button" class="btn-secondary hidden" id="btn-gameover-undo">Undo Last Move</button>
+        <button type="button" class="btn-secondary" data-close-modal="modal-gameover">Inspect Board</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
