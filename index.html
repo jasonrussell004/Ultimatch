@@ -82,11 +82,18 @@
       </nav>
     </header>
 
-    <!-- Multiplayer Roster Strip (visible in Pass & Play mode) -->
+    <!-- Multiplayer Roster Strip (visible in Pass & Play and Online modes) -->
     <section class="roster-bar hidden" id="roster-bar" aria-label="Players and turn order">
       <div class="roster-list" id="roster-list"></div>
       <div class="roster-status" id="roster-status"></div>
     </section>
+
+    <!-- Online Reconnecting / Room Status Banner -->
+    <div class="online-banner hidden" id="online-status-banner" role="status" aria-live="polite">
+      <span class="online-banner-dot" aria-hidden="true"></span>
+      <span id="online-status-text">Connecting to room...</span>
+      <button type="button" class="btn-secondary btn-compact" id="btn-online-room-info">Room Info</button>
+    </div>
 
     <!-- Main Felt Play Area -->
     <main class="play-area">
@@ -158,10 +165,31 @@
         </aside>
       </section>
 
+      <!-- Compact Color Mix Reference Strip (Mobile & Tablet <= 960px) -->
+      <div class="mobile-color-aid" aria-label="Color mixing reference">
+        <span class="mobile-mix-item">
+          <span class="swatch-dot sw-red"></span>+<span class="swatch-dot sw-yellow"></span>=<span class="swatch-pill sw-orange">O</span>
+        </span>
+        <span class="mobile-mix-item">
+          <span class="swatch-dot sw-yellow"></span>+<span class="swatch-dot sw-blue"></span>=<span class="swatch-pill sw-green">G</span>
+        </span>
+        <span class="mobile-mix-item">
+          <span class="swatch-dot sw-red"></span>+<span class="swatch-dot sw-blue"></span>=<span class="swatch-pill sw-purple">P</span>
+        </span>
+      </div>
+
       <!-- Action & Match Evaluation Bar -->
       <section class="action-dock" aria-label="Current match selection">
         <div class="action-status" id="match-feedback" aria-live="polite">
           <span class="status-prompt">Select 1 or 2 hand cards and a faceup pyramid card to make a match.</span>
+        </div>
+
+        <!-- Online Teammate Silent Trade Vibe Controls (shown when it's a teammate's turn) -->
+        <div class="online-vibe-bar hidden" id="online-vibe-bar" aria-label="Silent trade offer vibe">
+          <span class="vibe-label">Vibe:</span>
+          <button type="button" class="vibe-btn" data-vibe="maybe" title="Maybe helpful">🤷 Maybe</button>
+          <button type="button" class="vibe-btn active" data-vibe="helpful" title="Pretty helpful">👍 Helpful</button>
+          <button type="button" class="vibe-btn" data-vibe="strong" title="Strong match / Trust me!">🔥 Trust me!</button>
         </div>
 
         <div class="action-buttons">
@@ -201,9 +229,9 @@
         </div>
       </section>
 
-      <!-- Bottom Hands Row (Full-width in Solitaire; side-by-side Alta-Hand + Player Hand in Pass & Play) -->
+      <!-- Bottom Hands Row (Full-width in Solitaire; side-by-side Alta-Hand + Player Hand in Multiplayer) -->
       <div class="hands-row">
-        <!-- Shared Alta-Hand Dock (visible in Multiplayer Pass & Play) -->
+        <!-- Shared Alta-Hand Dock (visible in Multiplayer) -->
         <section class="alta-dock hidden" id="alta-dock" aria-label="Shared Alta-Hand">
           <div class="alta-header">
             <div class="alta-meta">
@@ -211,6 +239,9 @@
               <span class="hand-badge" id="alta-count">0 cards</span>
               <span class="alta-hint" id="alta-hint">Shared public cards</span>
             </div>
+            <button type="button" class="btn-secondary btn-compact hidden" id="btn-ping-mode" aria-pressed="false" title="Tap any public Alta-Hand or Pyramid card to highlight it for everyone">
+              Ping Card
+            </button>
           </div>
           <div class="alta-tray" id="alta-tray" role="list" aria-label="Cards in the shared alta-hand"></div>
         </section>
@@ -258,19 +289,23 @@
       <div class="modal-header">
         <div>
           <h2 id="setup-modal-title">New Game Setup</h2>
-          <p class="modal-subtitle">Choose Solitaire or 2–5 Player Pass &amp; Play</p>
+          <p class="modal-subtitle">Solitaire, Pass &amp; Play, or Online P2P Room</p>
         </div>
         <button type="button" class="modal-close" data-close-modal="modal-setup" aria-label="Close setup">&times;</button>
       </div>
       <div class="modal-body">
-        <div class="mode-tabs" role="tablist" aria-label="Game mode">
+        <div class="mode-tabs mode-tabs-3" role="tablist" aria-label="Game mode">
           <button type="button" class="mode-tab active" id="tab-mode-solitaire" role="tab" aria-selected="true" data-mode="solitaire">
             <strong>Solitaire</strong>
-            <span>1 Player · 5-Row Pyramid</span>
+            <span>1 Player</span>
           </button>
           <button type="button" class="mode-tab" id="tab-mode-multiplayer" role="tab" aria-selected="false" data-mode="multiplayer">
             <strong>Pass &amp; Play</strong>
-            <span>2–5 Players · Co-op</span>
+            <span>2–5P · Local</span>
+          </button>
+          <button type="button" class="mode-tab" id="tab-mode-online" role="tab" aria-selected="false" data-mode="online">
+            <strong>Online Room</strong>
+            <span>2–5P · WebRTC</span>
           </button>
         </div>
 
@@ -337,6 +372,97 @@
           <div class="setup-actions">
             <button type="button" class="btn-play" id="btn-start-multiplayer">Start Pass &amp; Play</button>
           </div>
+        </div>
+
+        <!-- Online Multiplayer Panel (Zero-Backend WebRTC P2P) -->
+        <div class="setup-panel hidden" id="setup-panel-online">
+          <div class="setup-section">
+            <label class="setup-label" for="online-player-name">Your Display Name</label>
+            <input type="text" id="online-player-name" class="player-name-input" maxlength="18" placeholder="Enter your name">
+          </div>
+
+          <div class="online-choice-grid">
+            <div class="online-choice-card">
+              <h3>Host a Room</h3>
+              <p>Create a 4-letter code and share the link with 1–4 friends. Refresh-safe!</p>
+              <button type="button" class="btn-play" id="btn-online-host">Create Online Room</button>
+            </div>
+
+            <div class="online-choice-card">
+              <h3>Join a Room</h3>
+              <p>Have a room code from a friend? Enter it below to join their table.</p>
+              <div class="join-code-row">
+                <input type="text" id="online-room-code" class="player-name-input room-code-input" maxlength="6" placeholder="K7M2" autocomplete="off" spellcheck="false" aria-label="4-character room code">
+                <button type="button" class="btn-play" id="btn-online-join">Join</button>
+              </div>
+            </div>
+          </div>
+
+          <p class="setup-deal-note">
+            100% browser-to-browser WebRTC — no accounts or servers needed. Everyone sees only their own private hand.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Online Room Lobby & Room Info Modal -->
+  <div class="modal-backdrop hidden" id="modal-online-lobby" role="dialog" aria-modal="true" aria-labelledby="lobby-modal-title">
+    <div class="modal-sheet modal-setup-sheet">
+      <div class="modal-header">
+        <div>
+          <h2 id="lobby-modal-title">Online Room</h2>
+          <p class="modal-subtitle" id="lobby-modal-subtitle">Share the code or invite link with friends to join (2–5 players)</p>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="modal-online-lobby" aria-label="Close lobby">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="room-code-hero">
+          <div class="room-code-display">
+            <span class="room-code-label">Room Code</span>
+            <strong class="room-code-value" id="lobby-room-code">----</strong>
+          </div>
+          <div class="room-share-actions">
+            <button type="button" class="btn-play" id="btn-copy-invite">Copy Invite Link</button>
+            <button type="button" class="btn-secondary" id="btn-copy-code">Copy Code</button>
+          </div>
+        </div>
+
+        <div class="setup-section">
+          <label class="setup-label">Connected Players (<span id="lobby-player-count">1</span> / 5)</label>
+          <div class="lobby-seats-list" id="lobby-seats-list"></div>
+        </div>
+
+        <div class="setup-section" id="lobby-rules-section">
+          <label class="setup-label">Difficulty Options <span class="setup-label-hint" id="lobby-rules-hint">(Host controls)</span></label>
+          <div class="modifiers-grid">
+            <label class="mod-row">
+              <span>Starting Alta-Hand bonus (Easier)</span>
+              <select id="lobby-opt-extra-alta" class="mod-select">
+                <option value="0">Standard (+0)</option>
+                <option value="1">Easier (+1 card)</option>
+                <option value="2">Much Easier (+2 cards)</option>
+              </select>
+            </label>
+            <label class="mod-check">
+              <input type="checkbox" id="lobby-opt-two-trades">
+              <span>Allow <strong>2 trades</strong> per turn <em>(Easier)</em></span>
+            </label>
+            <label class="mod-check">
+              <input type="checkbox" id="lobby-opt-remove-alta">
+              <span>Randomly remove <strong>1 card</strong> from starting Alta-Hand <em>(Harder)</em></span>
+            </label>
+            <label class="mod-check">
+              <input type="checkbox" id="lobby-opt-keep-both">
+              <span>Keep <strong>both</strong> Ultimatch cards in hand, none to Alta-Hand <em>(Harder)</em></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="setup-actions">
+          <button type="button" class="btn-play hidden" id="btn-lobby-deal">Deal Game</button>
+          <button type="button" class="btn-secondary hidden" id="btn-lobby-resume" data-close-modal="modal-online-lobby">Back to Table</button>
+          <button type="button" class="btn-secondary btn-danger-subtle" id="btn-lobby-leave">Leave Room</button>
         </div>
       </div>
     </div>

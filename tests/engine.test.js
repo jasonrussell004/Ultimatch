@@ -9,6 +9,7 @@ import {
   createSolitaireGame,
   createMultiplayerGame,
   donateToAltaHand,
+  donateToAltaHandForPlayer,
   setTradeOffer,
   executeTrade,
   getPassEligibility,
@@ -19,6 +20,7 @@ import {
   getBestHint,
   countRemainingPyramid,
   getActiveHand,
+  sanitizeStateForPlayer,
 } from '../src/engine.js';
 
 const card = (color, number) => ({ id: `${color}-${number}`, color, number });
@@ -483,3 +485,82 @@ test('multiplayer passing enforces alta-only exception and consecutive-pass team
   assert.equal(afterB.phase, 'finished');
   assert.equal(afterB.consecutivePasses, 2);
 });
+
+test('simultaneous online donations accept players in any order and resolve once all donate', () => {
+  const s0 = createMultiplayerGame({
+    playerCount: 3,
+    playerNames: ['Maya', 'Sam', 'Alex'],
+    playerIds: ['u-maya', 'u-sam', 'u-alex'],
+    rng: () => 0.2,
+  });
+  s0.players[0].hand[0] = card('red', 4);
+  s0.players[1].hand[0] = card('blue', 8);
+  s0.players[2].hand[0] = card('green', 6);
+
+  // Alex (index 2) donates first, then Maya (index 0), then Sam (index 1)!
+  const s1 = donateToAltaHandForPlayer(s0, 2, 'green-6');
+  assert.equal(s1.phase, 'donate');
+  assert.equal(s1.pendingDonations.length, 1);
+  // Duplicate donation by Alex throws
+  assert.throws(() => donateToAltaHandForPlayer(s1, 2, s1.players[2].hand[0].id));
+
+  const s2 = donateToAltaHandForPlayer(s1, 0, 'red-4');
+  assert.equal(s2.phase, 'donate');
+  assert.equal(s2.pendingDonations.length, 2);
+
+  const s3 = donateToAltaHandForPlayer(s2, 1, 'blue-8');
+  assert.equal(s3.phase, 'playing');
+  assert.equal(s3.altaHand.length, 4); // 3 donated + 1 draw card for 3p
+  assert.equal(s3.currentPlayerIndex, 1); // Sam donated highest (8)
+});
+
+test('trade offers record optional non-verbal vibes and clear on trade or match', () => {
+  const s0 = createMultiplayerGame({ playerCount: 2, rng: () => 0.2 });
+  let s = donateToAltaHandForPlayer(s0, 0, s0.players[0].hand[0].id);
+  s = donateToAltaHandForPlayer(s, 1, s.players[1].hand[0].id);
+
+  const activeIdx = s.currentPlayerIndex;
+  const mateIdx = activeIdx === 0 ? 1 : 0;
+  const mateCard = s.players[mateIdx].hand[0];
+
+  const offered = setTradeOffer(s, mateIdx, mateCard.id, 'strong');
+  assert.equal(offered.tradeOffers[mateIdx], mateCard.id);
+  assert.equal(offered.tradeOfferVibes[mateIdx], 'strong');
+
+  const traded = executeTrade(offered, {
+    partnerIndex: mateIdx,
+    giveCardId: offered.players[activeIdx].hand[0].id,
+  });
+  assert.equal(traded.tradeOffers[mateIdx], undefined);
+  assert.equal(traded.tradeOfferVibes[mateIdx], undefined);
+});
+
+test('sanitizeStateForPlayer hides other hands, facedown pyramid cards, draw pile, and facedown offers', () => {
+  const s0 = createMultiplayerGame({ playerCount: 2, rng: () => 0.2 });
+  let s = donateToAltaHandForPlayer(s0, 0, s0.players[0].hand[0].id);
+  s = donateToAltaHandForPlayer(s, 1, s.players[1].hand[0].id);
+
+  const activeIdx = s.currentPlayerIndex;
+  const mateIdx = activeIdx === 0 ? 1 : 0;
+  const mateCard = s.players[mateIdx].hand[0];
+  s = setTradeOffer(s, mateIdx, mateCard.id, 'helpful');
+
+  const activeView = sanitizeStateForPlayer(s, activeIdx);
+  // Active player sees their own hand, but NOT teammate's hand
+  assert.ok(activeView.players[activeIdx].hand.every((c) => c && c.id));
+  assert.ok(activeView.players[mateIdx].hand.every((c) => c === null));
+  assert.equal(activeView.players[mateIdx].hand.length, s.players[mateIdx].hand.length);
+  // Active player sees facedown offer exists + vibe, but NOT which card it is
+  assert.equal(activeView.tradeOffers[mateIdx], true);
+  assert.equal(activeView.tradeOfferVibes[mateIdx], 'helpful');
+  // Facedown pyramid cards & draw pile are hidden
+  assert.equal(activeView.pyramid[0][0].card, null);
+  assert.ok(activeView.pyramid[4][0].card && activeView.pyramid[4][0].card.id);
+  assert.ok(activeView.drawPile.every((c) => c === null));
+  assert.equal(activeView.drawPile.length, s.drawPile.length);
+
+  // Teammate sees their own offered cardId so UI highlights which card they offered
+  const mateView = sanitizeStateForPlayer(s, mateIdx);
+  assert.equal(mateView.tradeOffers[mateIdx], mateCard.id);
+});
+

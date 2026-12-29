@@ -362,6 +362,12 @@ function dealPyramid(deck, rows) {
   return { pyramid, cursor };
 }
 
+export const TRADE_VIBES = Object.freeze({
+  maybe: { id: 'maybe', emoji: '🤷', label: 'Maybe' },
+  helpful: { id: 'helpful', emoji: '👍', label: 'Helpful' },
+  strong: { id: 'strong', emoji: '🔥', label: 'Trust me!' },
+});
+
 /**
  * Create a new Solitaire game state.
  */
@@ -397,6 +403,7 @@ export function createSolitaireGame(options = {}) {
     pendingDonations: [],
     tradesUsedThisTurn: 0,
     tradeOffers: {},
+    tradeOfferVibes: {},
     consecutivePasses: 0,
     passedStreakIndices: [],
     pendingUltimatchReward: null,
@@ -416,13 +423,14 @@ export function createSolitaireGame(options = {}) {
 }
 
 /**
- * Create a new 2–5 player cooperative Pass & Play game state.
+ * Create a new 2–5 player cooperative game state (Pass & Play or Online).
  * Begins in `phase: 'donate'` where each player secretly donates 1 card to the alta-hand.
  */
 export function createMultiplayerGame(options = {}) {
   const {
     playerCount = 2,
     playerNames = [],
+    playerIds = [],
     rules = {},
     rng = Math.random,
   } = options;
@@ -452,7 +460,7 @@ export function createMultiplayerGame(options = {}) {
     const hand = deck.slice(cursor, cursor + setup.handSize);
     cursor += setup.handSize;
     players.push({
-      id: `p${i + 1}`,
+      id: playerIds[i] || `p${i + 1}`,
       name: rawName || `Player ${i + 1}`,
       hand,
     });
@@ -475,6 +483,7 @@ export function createMultiplayerGame(options = {}) {
     pendingDonations: [], // Array<{ playerIndex, card }>
     tradesUsedThisTurn: 0,
     tradeOffers: {}, // { [fromPlayerIndex]: cardId }
+    tradeOfferVibes: {}, // { [fromPlayerIndex]: 'maybe'|'helpful'|'strong'|null }
     consecutivePasses: 0,
     passedStreakIndices: [],
     pendingUltimatchReward: null, // { playerIndex, cards: Card[], reshuffled: boolean }
@@ -549,21 +558,26 @@ function drawCardsFromDeck(state, count, rng = Math.random) {
 }
 
 /**
- * Setup Step 4 (Multiplayer): Current donating player secretly donates 1 card to the alta-hand.
- * When all players have donated, reveals the alta-hand, adds any extra draw-pile card(s)
- * (1 card for 2–3 players + optional difficulty modifiers), and picks the starting player
- * (highest numerical card donated; ties broken by lowest player index = closest to dealer's left).
+ * Setup Step 4 (Multiplayer — supports both sequential Pass & Play and simultaneous Online donations):
+ * Player `donorIndex` secretly donates 1 card from their hand to the alta-hand.
+ * When all players have donated, flips all cards faceup, draws bonus card(s) for 2–3p,
+ * and picks the starting player (highest numerical donor; ties broken by lowest player index).
  */
-export function donateToAltaHand(currentState, cardId, rng = Math.random) {
+export function donateToAltaHandForPlayer(currentState, donorIndex, cardId, rng = Math.random) {
   if (currentState.mode !== 'multiplayer' || currentState.phase !== 'donate') {
     throw new Error('Not currently in the alta-hand donation phase.');
   }
 
   const next = cloneState(currentState);
-  const donorIndex = next.donatePlayerIndex;
   const donor = next.players[donorIndex];
-  const card = donor.hand.find((c) => c.id === cardId);
+  if (!donor) {
+    throw new Error('Invalid donating player.');
+  }
+  if (next.pendingDonations.some((d) => d.playerIndex === donorIndex)) {
+    throw new Error(`${donor.name} has already donated a card.`);
+  }
 
+  const card = donor.hand.find((c) => c.id === cardId);
   if (!card) {
     throw new Error(`Card ${cardId} is not in ${donor.name}'s hand.`);
   }
@@ -572,7 +586,17 @@ export function donateToAltaHand(currentState, cardId, rng = Math.random) {
   next.pendingDonations.push({ playerIndex: donorIndex, card });
 
   if (next.pendingDonations.length < next.players.length) {
-    next.donatePlayerIndex += 1;
+    // Advance sequential pointer to the next player who hasn't donated yet
+    const donatedSet = new Set(next.pendingDonations.map((d) => d.playerIndex));
+    let nextIdx = next.donatePlayerIndex;
+    for (let step = 1; step <= next.players.length; step++) {
+      const candidate = (donorIndex + step) % next.players.length;
+      if (!donatedSet.has(candidate)) {
+        nextIdx = candidate;
+        break;
+      }
+    }
+    next.donatePlayerIndex = nextIdx;
     next.lastEvent = {
       type: 'donate-pending',
       playerIndex: donorIndex,
@@ -582,7 +606,9 @@ export function donateToAltaHand(currentState, cardId, rng = Math.random) {
     return next;
   }
 
-  // All players have donated: reveal alta-hand and determine starting player!
+  // Sort donations in seat order for clean display
+  next.pendingDonations.sort((a, b) => a.playerIndex - b.playerIndex);
+
   let startingPlayerIndex = 0;
   let highestNumber = -1;
   for (const donation of next.pendingDonations) {
@@ -597,14 +623,12 @@ export function donateToAltaHand(currentState, cardId, rng = Math.random) {
 
   next.altaHand = next.pendingDonations.map((d) => d.card);
 
-  // Official rule: in a 2- or 3-player game, draw 1 card from draw pile to alta-hand
-  // Plus any optional Easier difficulty extra alta-hand cards (0, 1, or 2)
   const setup = PLAYER_SETUP[next.players.length];
   const totalBonusDraws = setup.extraAltaDraw + (next.rules?.extraAltaCards || 0);
-  const bonusResult = totalBonusDraws > 0 ? drawCardsFromDeck(next, totalBonusDraws, rng) : { drawn: [] };
+  const bonusResult =
+    totalBonusDraws > 0 ? drawCardsFromDeck(next, totalBonusDraws, rng) : { drawn: [] };
   next.altaHand.push(...bonusResult.drawn);
 
-  // Optional Harder difficulty: randomly remove 1 card from starting alta-hand
   let removedAltaCard = null;
   if (next.rules?.removeOneStartingAlta && next.altaHand.length > 0) {
     const removeIdx = Math.floor(rng() * next.altaHand.length);
@@ -619,6 +643,7 @@ export function donateToAltaHand(currentState, cardId, rng = Math.random) {
   next.phase = 'playing';
   next.tradesUsedThisTurn = 0;
   next.tradeOffers = {};
+  next.tradeOfferVibes = {};
   next.lastEvent = {
     type: 'alta-reveal',
     donations: donationsSnapshot,
@@ -632,10 +657,18 @@ export function donateToAltaHand(currentState, cardId, rng = Math.random) {
 }
 
 /**
- * Place or retract a teammate's silent facedown trade offer for the current turn.
+ * Convenience wrapper for sequential Pass & Play donation.
+ */
+export function donateToAltaHand(currentState, cardId, rng = Math.random) {
+  return donateToAltaHandForPlayer(currentState, currentState.donatePlayerIndex, cardId, rng);
+}
+
+/**
+ * Place or retract a teammate's silent facedown trade offer for the current turn,
+ * optionally attaching a non-verbal vibe signal ('maybe' | 'helpful' | 'strong').
  * Pass `cardId = null` to retract an offer.
  */
-export function setTradeOffer(currentState, fromPlayerIndex, cardId) {
+export function setTradeOffer(currentState, fromPlayerIndex, cardId, vibe = null) {
   if (currentState.mode !== 'multiplayer' || currentState.phase !== 'playing') {
     throw new Error('Trade offers can only be placed during a multiplayer turn.');
   }
@@ -647,6 +680,7 @@ export function setTradeOffer(currentState, fromPlayerIndex, cardId) {
   }
 
   const next = cloneState(currentState);
+  if (!next.tradeOfferVibes) next.tradeOfferVibes = {};
   const teammate = next.players[fromPlayerIndex];
   if (!teammate) {
     throw new Error('Invalid teammate index.');
@@ -654,27 +688,27 @@ export function setTradeOffer(currentState, fromPlayerIndex, cardId) {
 
   if (cardId === null) {
     delete next.tradeOffers[fromPlayerIndex];
+    delete next.tradeOfferVibes[fromPlayerIndex];
   } else {
     const found = teammate.hand.find((c) => c.id === cardId);
     if (!found) {
       throw new Error(`Card ${cardId} is not in ${teammate.name}'s hand.`);
     }
     next.tradeOffers[fromPlayerIndex] = cardId;
+    next.tradeOfferVibes[fromPlayerIndex] = vibe && TRADE_VIBES[vibe] ? vibe : null;
   }
 
   next.lastEvent = {
     type: 'trade-offer',
     fromPlayerIndex,
     hasOffer: cardId !== null,
+    vibe: next.tradeOfferVibes[fromPlayerIndex] || null,
   };
   return next;
 }
 
 /**
  * Execute a silent facedown trade between the active player and one teammate.
- * Per official rules:
- * - Normal trade: active player gives 1 card facedown and receives teammate's facedown offered card.
- * - Empty hand rule: if either player has 0 cards, they can still be given 1 card instead of trading.
  */
 export function executeTrade(currentState, { partnerIndex, giveCardId = null, receiveCardId = null }) {
   if (currentState.mode !== 'multiplayer' || currentState.phase !== 'playing') {
@@ -689,6 +723,7 @@ export function executeTrade(currentState, { partnerIndex, giveCardId = null, re
   }
 
   const next = cloneState(currentState);
+  if (!next.tradeOfferVibes) next.tradeOfferVibes = {};
   const activePlayer = next.players[next.currentPlayerIndex];
   const partner = next.players[partnerIndex];
   if (!partner) {
@@ -734,9 +769,11 @@ export function executeTrade(currentState, { partnerIndex, giveCardId = null, re
   }
 
   delete next.tradeOffers[partnerIndex];
+  delete next.tradeOfferVibes[partnerIndex];
   next.tradesUsedThisTurn += 1;
   if (next.tradesUsedThisTurn >= maxTrades) {
     next.tradeOffers = {};
+    next.tradeOfferVibes = {};
   }
 
   next.lastEvent = {
@@ -817,6 +854,7 @@ export function passTurn(currentState, rng = Math.random) {
   const passingPlayer = next.players[passingPlayerIndex];
 
   next.tradeOffers = {};
+  next.tradeOfferVibes = {};
   next.tradesUsedThisTurn = 0;
 
   const drawResult = drawCardsFromDeck(next, 1, rng);
@@ -907,6 +945,7 @@ export function playMove(currentState, move, rng = Math.random) {
   next.consecutivePasses = 0;
   next.passedStreakIndices = [];
   next.tradeOffers = {};
+  next.tradeOfferVibes = {};
 
   // Step 3: Reveal pyramid cards that are no longer overlapped
   const revealedSlots = [];
@@ -1060,8 +1099,8 @@ export function resolveUltimatchReward(currentState, keepCardId) {
  * Find every valid 1-card and 2-card move for the active player (combining hand and alta-hand).
  */
 export function findAllValidMoves(state) {
-  const hand = getActiveHand(state);
-  const alta = state.mode === 'multiplayer' ? state.altaHand : [];
+  const hand = getActiveHand(state).filter(Boolean);
+  const alta = (state.mode === 'multiplayer' ? state.altaHand : []).filter(Boolean);
   const pool = [
     ...hand.map((card) => ({ card, source: 'hand' })),
     ...alta.map((card) => ({ card, source: 'alta' })),
@@ -1190,3 +1229,71 @@ export function getBestHint(state) {
   scored.sort((a, b) => b.score - a.score);
   return scored[0].move;
 }
+
+/**
+ * Create a sanitized view of `state` for `viewerIndex` in Online Multiplayer.
+ * Guarantees that no hidden information leaks over the wire:
+ * - Facedown pyramid cards have `card: null`
+ * - Draw pile cards are replaced with `null` placeholders (preserving `.length`)
+ * - Other players' hands are replaced with `null` placeholders (preserving `.length`)
+ * - Pending donations by other players mask `card: null`
+ * - Trade offers by other players mask card IDs to boolean `true` (preserving own cardId for the offerer)
+ * - Pending Ultimatch reward cards are masked to `null` for non-acting teammates
+ * - Private fields on `lastEvent` (traded/drawn cards) are hidden from non-recipients
+ */
+export function sanitizeStateForPlayer(state, viewerIndex) {
+  const view = cloneState(state);
+
+  view.pyramid = view.pyramid.map((row) =>
+    row.map((slot) =>
+      slot.faceUp || slot.removed ? slot : { ...slot, card: null }
+    )
+  );
+
+  view.drawPile = new Array(view.drawPile.length).fill(null);
+
+  view.players = view.players.map((p, idx) =>
+    idx === viewerIndex
+      ? p
+      : { ...p, hand: new Array(p.hand.length).fill(null) }
+  );
+
+  view.pendingDonations = (view.pendingDonations || []).map((d) =>
+    d.playerIndex === viewerIndex ? d : { playerIndex: d.playerIndex, card: null }
+  );
+
+  const maskedOffers = {};
+  for (const [k, cardId] of Object.entries(view.tradeOffers || {})) {
+    const idx = Number(k);
+    maskedOffers[idx] = idx === viewerIndex ? cardId : true;
+  }
+  view.tradeOffers = maskedOffers;
+
+  if (view.pendingUltimatchReward && view.pendingUltimatchReward.playerIndex !== viewerIndex) {
+    view.pendingUltimatchReward = {
+      ...view.pendingUltimatchReward,
+      cards: new Array(view.pendingUltimatchReward.cards.length).fill(null),
+    };
+  }
+
+  if (view.lastEvent) {
+    const evt = { ...view.lastEvent };
+    if (evt.type === 'trade') {
+      if (evt.activePlayerIndex !== viewerIndex) evt.receivedCard = null;
+      if (evt.partnerIndex !== viewerIndex) evt.givenCard = null;
+    } else if (evt.type === 'pass' && evt.playerIndex !== viewerIndex) {
+      evt.drawnCards = new Array((evt.drawnCards || []).length).fill(null);
+    } else if (
+      (evt.type === 'ultimatch' || evt.type === 'ultimatch-pending') &&
+      evt.playerIndex !== viewerIndex
+    ) {
+      evt.drawnCards = new Array((evt.drawnCards || []).length).fill(null);
+    } else if (evt.type === 'ultimatch-resolved' && evt.playerIndex !== viewerIndex) {
+      evt.keptCard = null;
+    }
+    view.lastEvent = evt;
+  }
+
+  return view;
+}
+
