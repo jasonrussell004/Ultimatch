@@ -1,16 +1,21 @@
 /**
- * Ultimatch Core Game Engine (Solitaire + extensible for Multiplayer)
+ * Ultimatch Core Game Engine (Solitaire + 2–5 Player Cooperative Pass & Play)
  *
  * Implements the official Fireside Games Ultimatch rules:
  * - 48 unique cards: 6 colors (Red, Orange, Yellow, Green, Blue, Purple) x numbers 1-8
- * - 5-row pyramid (15 cards) for 1-3 players; bottom row faceup, upper rows facedown
- * - Solitaire: 13-card hand, 20-card draw pile, no alta-hand, no trading, no passing
- * - 1-card match: same number OR same color
- * - 2-card match: numbers add to target, numbers subtract to target, OR two primary colors
- *   additively mix to target's secondary color (Red+Yellow=Orange, Yellow+Blue=Green, Red+Blue=Purple)
- * - Ultimatch: 2 cards match BOTH number (add/subtract) AND color (both same color as target,
- *   OR two primary colors mixing to target's secondary color) -> draw 2 cards (keep both in solitaire)
- * - Draw pile exhaustion: reshuffle discard pile into new draw pile
+ * - Pyramid: 5 rows (15 cards) for 1–3 players; 6 rows (21 cards) for 4–5 players
+ * - Starting hands: 1p: 13, 2p: 6, 3p: 4, 4p: 5, 5p: 4
+ * - Solitaire: no alta-hand, no trading, no passing; keep both Ultimatch reward cards in hand
+ * - Multiplayer (2–5p):
+ *   - Setup: each player secretly donates 1 card to the shared alta-hand (+1 from draw pile in 2–3p)
+ *   - Highest numerical donor goes first (ties broken by closest to dealer's left = lowest player index)
+ *   - Turn order: (1) Optional silent trade (up to 1, or 2 in Easy mode), (2) Make a match using
+ *     1 or 2 cards from hand and/or alta-hand (or pass & draw 1 if no hand-involved match exists),
+ *     (3) Remove matched cards to discard, (4) Reveal uncovered pyramid cards, (5) Ultimatch reward:
+ *     draw 2 cards, choose 1 for hand & 1 faceup for alta-hand (or keep both in Harder mode)
+ *   - Win: clear the last pyramid card. Loss: all players pass immediately one after another (or
+ *     no valid match in solitaire).
+ * - Draw pile exhaustion: automatically reshuffle discard pile into new draw pile
  */
 
 export const COLORS = Object.freeze([
@@ -75,6 +80,21 @@ export const COLOR_META = Object.freeze({
 
 export const NUMBERS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
 
+export const PLAYER_SETUP = Object.freeze({
+  1: { rows: 5, handSize: 13, extraAltaDraw: 0 },
+  2: { rows: 5, handSize: 6, extraAltaDraw: 1 },
+  3: { rows: 5, handSize: 4, extraAltaDraw: 1 },
+  4: { rows: 6, handSize: 5, extraAltaDraw: 0 },
+  5: { rows: 6, handSize: 4, extraAltaDraw: 0 },
+});
+
+export const DEFAULT_MULTIPLAYER_RULES = Object.freeze({
+  extraAltaCards: 0, // Easier: 1 or 2 bonus cards drawn into starting alta-hand
+  maxTradesPerTurn: 1, // Easier: 2 trades per turn
+  removeOneStartingAlta: false, // Harder: randomly remove 1 card from starting alta-hand
+  keepBothUltimatchInHand: false, // Harder: keep both Ultimatch reward cards in hand (none to alta)
+});
+
 /**
  * Create the canonical 48-card Ultimatch deck (no duplicates).
  */
@@ -117,20 +137,8 @@ export function colorsMixTo(colorA, colorB, targetColor) {
 }
 
 /**
- * Evaluate whether 1 or 2 hand cards validly match a target pyramid card,
+ * Evaluate whether 1 or 2 cards validly match a target pyramid card,
  * and whether the play qualifies as an ULTIMATCH.
- *
- * @param {Array<{id:string, color:string, number:number}>} playedCards
- * @param {{id:string, color:string, number:number}} targetCard
- * @returns {{
- *   valid: boolean,
- *   isUltimatch: boolean,
- *   numberMatch: boolean,
- *   colorMatch: boolean,
- *   matchType: 'none'|'number'|'color'|'add'|'subtract'|'mix'|'ultimatch',
- *   summary: string,
- *   reason: string
- * }}
  */
 export function evaluateMatch(playedCards, targetCard) {
   if (!targetCard || !Array.isArray(playedCards) || playedCards.length === 0 || playedCards.length > 2) {
@@ -141,7 +149,7 @@ export function evaluateMatch(playedCards, targetCard) {
       colorMatch: false,
       matchType: 'none',
       summary: '',
-      reason: 'Select 1 or 2 cards from your hand and a faceup pyramid card.',
+      reason: 'Select 1 or 2 cards and a faceup pyramid card.',
     };
   }
 
@@ -152,8 +160,6 @@ export function evaluateMatch(playedCards, targetCard) {
     const sameNumber = c1.number === targetCard.number;
     const sameColor = c1.color === targetCard.color;
     const valid = sameNumber || sameColor;
-    // With 48 unique cards, sameNumber && sameColor never occurs in a standard deck,
-    // but we preserve the general rule definition.
     const isUltimatch = sameNumber && sameColor;
 
     if (!valid) {
@@ -231,8 +237,6 @@ export function evaluateMatch(playedCards, targetCard) {
   const colorMatch = sameColorBoth || isMix;
 
   const isUltimatch = numberMatch && colorMatch;
-  // Per official rules: 2 cards match via addition, subtraction, or additive primary color mixing.
-  // (Same-color pairs only form a 2-card play when they also match the number for an Ultimatch.)
   const valid = numberMatch || isMix;
 
   if (!valid) {
@@ -339,14 +343,7 @@ export function getPlayablePyramidSlots(pyramid) {
   return slots;
 }
 
-/**
- * Create a new Solitaire game state.
- * Structured with `players` and `altaHand` so future multiplayer modes integrate cleanly.
- */
-export function createSolitaireGame(options = {}) {
-  const { rng = Math.random, rows = 5, handSize = 13 } = options;
-  const deck = shuffle(createDeck(), rng);
-
+function dealPyramid(deck, rows) {
   let cursor = 0;
   const pyramid = [];
   for (let r = 0; r < rows; r++) {
@@ -362,6 +359,17 @@ export function createSolitaireGame(options = {}) {
     }
     pyramid.push(rowSlots);
   }
+  return { pyramid, cursor };
+}
+
+/**
+ * Create a new Solitaire game state.
+ */
+export function createSolitaireGame(options = {}) {
+  const { rng = Math.random, rows = 5, handSize = 13 } = options;
+  const deck = shuffle(createDeck(), rng);
+  const { pyramid, cursor: startCursor } = dealPyramid(deck, rows);
+  let cursor = startCursor;
 
   const hand = deck.slice(cursor, cursor + handSize);
   cursor += handSize;
@@ -370,6 +378,7 @@ export function createSolitaireGame(options = {}) {
 
   const state = {
     mode: 'solitaire',
+    phase: 'playing', // 'playing' | 'finished'
     rows,
     pyramid,
     players: [
@@ -380,9 +389,17 @@ export function createSolitaireGame(options = {}) {
       },
     ],
     currentPlayerIndex: 0,
-    altaHand: [], // Unused in solitaire; ready for 2-5 player mode
+    altaHand: [],
     drawPile,
     discardPile: [],
+    rules: { ...DEFAULT_MULTIPLAYER_RULES, keepBothUltimatchInHand: true },
+    donatePlayerIndex: 0,
+    pendingDonations: [],
+    tradesUsedThisTurn: 0,
+    tradeOffers: {},
+    consecutivePasses: 0,
+    passedStreakIndices: [],
+    pendingUltimatchReward: null,
     turn: 1,
     ultimatches: 0,
     reshuffles: 0,
@@ -390,12 +407,83 @@ export function createSolitaireGame(options = {}) {
     lastEvent: null,
   };
 
-  // Edge case check: could initial deal immediately have zero matches? (astronomically unlikely with 13 cards & 5 targets, but verify!)
   if (findAllValidMoves(state).length === 0) {
     state.status = 'lost';
+    state.phase = 'finished';
   }
 
   return state;
+}
+
+/**
+ * Create a new 2–5 player cooperative Pass & Play game state.
+ * Begins in `phase: 'donate'` where each player secretly donates 1 card to the alta-hand.
+ */
+export function createMultiplayerGame(options = {}) {
+  const {
+    playerCount = 2,
+    playerNames = [],
+    rules = {},
+    rng = Math.random,
+  } = options;
+
+  const count = Number(playerCount);
+  if (!Number.isInteger(count) || count < 2 || count > 5) {
+    throw new Error('Multiplayer requires between 2 and 5 players.');
+  }
+
+  const setup = PLAYER_SETUP[count];
+  const mergedRules = {
+    ...DEFAULT_MULTIPLAYER_RULES,
+    ...rules,
+  };
+  mergedRules.extraAltaCards = Math.max(0, Math.min(2, Number(mergedRules.extraAltaCards) || 0));
+  mergedRules.maxTradesPerTurn = mergedRules.maxTradesPerTurn === 2 ? 2 : 1;
+  mergedRules.removeOneStartingAlta = Boolean(mergedRules.removeOneStartingAlta);
+  mergedRules.keepBothUltimatchInHand = Boolean(mergedRules.keepBothUltimatchInHand);
+
+  const deck = shuffle(createDeck(), rng);
+  const { pyramid, cursor: startCursor } = dealPyramid(deck, setup.rows);
+  let cursor = startCursor;
+
+  const players = [];
+  for (let i = 0; i < count; i++) {
+    const rawName = typeof playerNames[i] === 'string' ? playerNames[i].trim() : '';
+    const hand = deck.slice(cursor, cursor + setup.handSize);
+    cursor += setup.handSize;
+    players.push({
+      id: `p${i + 1}`,
+      name: rawName || `Player ${i + 1}`,
+      hand,
+    });
+  }
+
+  const drawPile = deck.slice(cursor);
+
+  return {
+    mode: 'multiplayer',
+    phase: 'donate', // 'donate' | 'playing' | 'ultimatch-reward' | 'finished'
+    rows: setup.rows,
+    pyramid,
+    players,
+    currentPlayerIndex: 0,
+    altaHand: [],
+    drawPile,
+    discardPile: [],
+    rules: mergedRules,
+    donatePlayerIndex: 0,
+    pendingDonations: [], // Array<{ playerIndex, card }>
+    tradesUsedThisTurn: 0,
+    tradeOffers: {}, // { [fromPlayerIndex]: cardId }
+    consecutivePasses: 0,
+    passedStreakIndices: [],
+    pendingUltimatchReward: null, // { playerIndex, cards: Card[], reshuffled: boolean }
+    turn: 1,
+    ultimatches: 0,
+    reshuffles: 0,
+    status: 'playing', // 'playing' | 'won' | 'lost'
+    lastEvent: null,
+  };
 }
 
 /**
@@ -406,10 +494,20 @@ export function cloneState(state) {
 }
 
 /**
+ * Helper to get the active player object.
+ */
+export function getActivePlayer(state) {
+  if (state.phase === 'donate') {
+    return state.players[state.donatePlayerIndex];
+  }
+  return state.players[state.currentPlayerIndex];
+}
+
+/**
  * Helper to get the active player's hand.
  */
 export function getActiveHand(state) {
-  return state.players[state.currentPlayerIndex].hand;
+  return getActivePlayer(state).hand;
 }
 
 /**
@@ -451,42 +549,364 @@ function drawCardsFromDeck(state, count, rng = Math.random) {
 }
 
 /**
- * Execute a move in Solitaire mode.
- * Returns a new state object (does not mutate input state) along with move metadata.
- *
- * @param {object} currentState
- * @param {{ handCardIds: string[], targetRow: number, targetCol: number }} move
- * @param {Function} [rng]
+ * Setup Step 4 (Multiplayer): Current donating player secretly donates 1 card to the alta-hand.
+ * When all players have donated, reveals the alta-hand, adds any extra draw-pile card(s)
+ * (1 card for 2–3 players + optional difficulty modifiers), and picks the starting player
+ * (highest numerical card donated; ties broken by lowest player index = closest to dealer's left).
+ */
+export function donateToAltaHand(currentState, cardId, rng = Math.random) {
+  if (currentState.mode !== 'multiplayer' || currentState.phase !== 'donate') {
+    throw new Error('Not currently in the alta-hand donation phase.');
+  }
+
+  const next = cloneState(currentState);
+  const donorIndex = next.donatePlayerIndex;
+  const donor = next.players[donorIndex];
+  const card = donor.hand.find((c) => c.id === cardId);
+
+  if (!card) {
+    throw new Error(`Card ${cardId} is not in ${donor.name}'s hand.`);
+  }
+
+  donor.hand = donor.hand.filter((c) => c.id !== cardId);
+  next.pendingDonations.push({ playerIndex: donorIndex, card });
+
+  if (next.pendingDonations.length < next.players.length) {
+    next.donatePlayerIndex += 1;
+    next.lastEvent = {
+      type: 'donate-pending',
+      playerIndex: donorIndex,
+      donatedCount: next.pendingDonations.length,
+      totalPlayers: next.players.length,
+    };
+    return next;
+  }
+
+  // All players have donated: reveal alta-hand and determine starting player!
+  let startingPlayerIndex = 0;
+  let highestNumber = -1;
+  for (const donation of next.pendingDonations) {
+    if (
+      donation.card.number > highestNumber ||
+      (donation.card.number === highestNumber && donation.playerIndex < startingPlayerIndex)
+    ) {
+      highestNumber = donation.card.number;
+      startingPlayerIndex = donation.playerIndex;
+    }
+  }
+
+  next.altaHand = next.pendingDonations.map((d) => d.card);
+
+  // Official rule: in a 2- or 3-player game, draw 1 card from draw pile to alta-hand
+  // Plus any optional Easier difficulty extra alta-hand cards (0, 1, or 2)
+  const setup = PLAYER_SETUP[next.players.length];
+  const totalBonusDraws = setup.extraAltaDraw + (next.rules?.extraAltaCards || 0);
+  const bonusResult = totalBonusDraws > 0 ? drawCardsFromDeck(next, totalBonusDraws, rng) : { drawn: [] };
+  next.altaHand.push(...bonusResult.drawn);
+
+  // Optional Harder difficulty: randomly remove 1 card from starting alta-hand
+  let removedAltaCard = null;
+  if (next.rules?.removeOneStartingAlta && next.altaHand.length > 0) {
+    const removeIdx = Math.floor(rng() * next.altaHand.length);
+    [removedAltaCard] = next.altaHand.splice(removeIdx, 1);
+    next.discardPile.push(removedAltaCard);
+  }
+
+  const donationsSnapshot = next.pendingDonations.slice();
+  next.pendingDonations = [];
+  next.donatePlayerIndex = 0;
+  next.currentPlayerIndex = startingPlayerIndex;
+  next.phase = 'playing';
+  next.tradesUsedThisTurn = 0;
+  next.tradeOffers = {};
+  next.lastEvent = {
+    type: 'alta-reveal',
+    donations: donationsSnapshot,
+    bonusCards: bonusResult.drawn,
+    removedAltaCard,
+    startingPlayerIndex,
+    highestNumber,
+  };
+
+  return next;
+}
+
+/**
+ * Place or retract a teammate's silent facedown trade offer for the current turn.
+ * Pass `cardId = null` to retract an offer.
+ */
+export function setTradeOffer(currentState, fromPlayerIndex, cardId) {
+  if (currentState.mode !== 'multiplayer' || currentState.phase !== 'playing') {
+    throw new Error('Trade offers can only be placed during a multiplayer turn.');
+  }
+  if (fromPlayerIndex === currentState.currentPlayerIndex) {
+    throw new Error('The active player cannot offer a trade to themselves.');
+  }
+  if (currentState.tradesUsedThisTurn >= (currentState.rules?.maxTradesPerTurn || 1)) {
+    throw new Error('No trades remaining this turn.');
+  }
+
+  const next = cloneState(currentState);
+  const teammate = next.players[fromPlayerIndex];
+  if (!teammate) {
+    throw new Error('Invalid teammate index.');
+  }
+
+  if (cardId === null) {
+    delete next.tradeOffers[fromPlayerIndex];
+  } else {
+    const found = teammate.hand.find((c) => c.id === cardId);
+    if (!found) {
+      throw new Error(`Card ${cardId} is not in ${teammate.name}'s hand.`);
+    }
+    next.tradeOffers[fromPlayerIndex] = cardId;
+  }
+
+  next.lastEvent = {
+    type: 'trade-offer',
+    fromPlayerIndex,
+    hasOffer: cardId !== null,
+  };
+  return next;
+}
+
+/**
+ * Execute a silent facedown trade between the active player and one teammate.
+ * Per official rules:
+ * - Normal trade: active player gives 1 card facedown and receives teammate's facedown offered card.
+ * - Empty hand rule: if either player has 0 cards, they can still be given 1 card instead of trading.
+ */
+export function executeTrade(currentState, { partnerIndex, giveCardId = null, receiveCardId = null }) {
+  if (currentState.mode !== 'multiplayer' || currentState.phase !== 'playing') {
+    throw new Error('Trading is only available during an active multiplayer turn.');
+  }
+  const maxTrades = currentState.rules?.maxTradesPerTurn || 1;
+  if (currentState.tradesUsedThisTurn >= maxTrades) {
+    throw new Error('No trades remaining this turn.');
+  }
+  if (partnerIndex === currentState.currentPlayerIndex) {
+    throw new Error('Cannot trade with yourself.');
+  }
+
+  const next = cloneState(currentState);
+  const activePlayer = next.players[next.currentPlayerIndex];
+  const partner = next.players[partnerIndex];
+  if (!partner) {
+    throw new Error('Invalid trade partner.');
+  }
+
+  const resolvedReceiveId = receiveCardId ?? next.tradeOffers[partnerIndex] ?? null;
+
+  let givenCard = null;
+  let receivedCard = null;
+
+  if (activePlayer.hand.length > 0) {
+    if (!giveCardId) {
+      throw new Error('Select a card from your hand to give in the trade.');
+    }
+    givenCard = activePlayer.hand.find((c) => c.id === giveCardId);
+    if (!givenCard) {
+      throw new Error(`Card ${giveCardId} is not in ${activePlayer.name}'s hand.`);
+    }
+  }
+
+  if (partner.hand.length > 0) {
+    if (!resolvedReceiveId) {
+      throw new Error(`${partner.name} must offer a card to complete this trade.`);
+    }
+    receivedCard = partner.hand.find((c) => c.id === resolvedReceiveId);
+    if (!receivedCard) {
+      throw new Error(`Offered card ${resolvedReceiveId} is not in ${partner.name}'s hand.`);
+    }
+  }
+
+  if (!givenCard && !receivedCard) {
+    throw new Error('At least one player must have a card to trade or give.');
+  }
+
+  if (givenCard) {
+    activePlayer.hand = activePlayer.hand.filter((c) => c.id !== givenCard.id);
+    partner.hand.push(givenCard);
+  }
+  if (receivedCard) {
+    partner.hand = partner.hand.filter((c) => c.id !== receivedCard.id);
+    activePlayer.hand.push(receivedCard);
+  }
+
+  delete next.tradeOffers[partnerIndex];
+  next.tradesUsedThisTurn += 1;
+  if (next.tradesUsedThisTurn >= maxTrades) {
+    next.tradeOffers = {};
+  }
+
+  next.lastEvent = {
+    type: 'trade',
+    activePlayerIndex: next.currentPlayerIndex,
+    partnerIndex,
+    givenCard,
+    receivedCard,
+  };
+
+  return next;
+}
+
+/**
+ * Determine whether the active player can or must pass in multiplayer mode.
+ * Official rule:
+ * - You must make a match on your turn if you can.
+ * - However, if the ONLY match available uses JUST cards from the alta-hand, you may pass.
+ * - If you cannot make a match at all, you must pass.
+ */
+export function getPassEligibility(state) {
+  if (state.mode !== 'multiplayer' || state.phase !== 'playing' || state.status !== 'playing') {
+    return {
+      canPass: false,
+      mustPass: false,
+      hasHandMatch: false,
+      hasAltaOnlyMatch: false,
+      reason: 'Passing is not available right now.',
+    };
+  }
+
+  const moves = findAllValidMoves(state);
+  const hasHandMatch = moves.some((m) => m.handCardIds.length > 0);
+  const hasAltaOnlyMatch = moves.some((m) => m.handCardIds.length === 0 && m.altaCardIds.length > 0);
+
+  if (hasHandMatch) {
+    return {
+      canPass: false,
+      mustPass: false,
+      hasHandMatch: true,
+      hasAltaOnlyMatch,
+      reason: 'You have a valid match using your hand and must play it.',
+    };
+  }
+
+  if (hasAltaOnlyMatch) {
+    return {
+      canPass: true,
+      mustPass: false,
+      hasHandMatch: false,
+      hasAltaOnlyMatch: true,
+      reason: 'Only alta-hand matches are available — you may pass and draw 1 card.',
+    };
+  }
+
+  return {
+    canPass: true,
+    mustPass: true,
+    hasHandMatch: false,
+    hasAltaOnlyMatch: false,
+    reason: 'No valid matches available — you must pass and draw 1 card.',
+  };
+}
+
+/**
+ * Pass the active player's turn in multiplayer mode:
+ * draw 1 card from the draw pile (reshuffling discard if needed) and end turn.
+ * If all players pass immediately one after another, the team loses.
+ */
+export function passTurn(currentState, rng = Math.random) {
+  const eligibility = getPassEligibility(currentState);
+  if (!eligibility.canPass) {
+    throw new Error(eligibility.reason);
+  }
+
+  const next = cloneState(currentState);
+  const passingPlayerIndex = next.currentPlayerIndex;
+  const passingPlayer = next.players[passingPlayerIndex];
+
+  next.tradeOffers = {};
+  next.tradesUsedThisTurn = 0;
+
+  const drawResult = drawCardsFromDeck(next, 1, rng);
+  passingPlayer.hand.push(...drawResult.drawn);
+
+  next.consecutivePasses += 1;
+  if (!next.passedStreakIndices.includes(passingPlayerIndex)) {
+    next.passedStreakIndices.push(passingPlayerIndex);
+  }
+
+  const allPassed = next.consecutivePasses >= next.players.length;
+  if (allPassed) {
+    next.status = 'lost';
+    next.phase = 'finished';
+  } else {
+    next.turn += 1;
+    next.currentPlayerIndex = (passingPlayerIndex + 1) % next.players.length;
+  }
+
+  next.lastEvent = {
+    type: 'pass',
+    playerIndex: passingPlayerIndex,
+    drawnCards: drawResult.drawn,
+    reshuffled: drawResult.reshuffled,
+    consecutivePasses: next.consecutivePasses,
+    allPassed,
+  };
+
+  return next;
+}
+
+/**
+ * Execute a match move in Solitaire or Multiplayer mode.
+ * Accepts `{ handCardIds?: string[], altaCardIds?: string[], targetRow: number, targetCol: number }`.
+ * Returns a new state object (does not mutate input state).
  */
 export function playMove(currentState, move, rng = Math.random) {
   if (currentState.status !== 'playing') {
     throw new Error('Game is already finished.');
   }
+  if (currentState.phase && currentState.phase !== 'playing') {
+    throw new Error(`Cannot play a match during phase "${currentState.phase}".`);
+  }
 
   const next = cloneState(currentState);
-  const player = next.players[next.currentPlayerIndex];
+  const playerIndex = next.currentPlayerIndex;
+  const player = next.players[playerIndex];
   const slot = next.pyramid[move.targetRow]?.[move.targetCol];
 
   if (!slot || slot.removed || !slot.faceUp) {
     throw new Error('Selected pyramid card is not available to match.');
   }
 
-  const playedCards = move.handCardIds.map((id) => {
+  const handCardIds = Array.isArray(move.handCardIds) ? move.handCardIds : [];
+  const altaCardIds = Array.isArray(move.altaCardIds) ? move.altaCardIds : [];
+
+  if (next.mode === 'solitaire' && altaCardIds.length > 0) {
+    throw new Error('Solitaire mode does not have an alta-hand.');
+  }
+
+  const playedHandCards = handCardIds.map((id) => {
     const found = player.hand.find((c) => c.id === id);
-    if (!found) throw new Error(`Card ${id} is not in hand.`);
+    if (!found) throw new Error(`Card ${id} is not in ${player.name}'s hand.`);
     return found;
   });
 
+  const playedAltaCards = altaCardIds.map((id) => {
+    const found = next.altaHand.find((c) => c.id === id);
+    if (!found) throw new Error(`Card ${id} is not in the alta-hand.`);
+    return found;
+  });
+
+  const playedCards = [...playedHandCards, ...playedAltaCards];
   const evaluation = evaluateMatch(playedCards, slot.card);
   if (!evaluation.valid) {
     throw new Error(evaluation.reason || 'Invalid match.');
   }
 
   // Step 2: Remove matched cards -> place played cards & matched pyramid card faceup in discard pile
-  const playedIdSet = new Set(move.handCardIds);
-  player.hand = player.hand.filter((c) => !playedIdSet.has(c.id));
+  const handIdSet = new Set(handCardIds);
+  const altaIdSet = new Set(altaCardIds);
+  player.hand = player.hand.filter((c) => !handIdSet.has(c.id));
+  next.altaHand = next.altaHand.filter((c) => !altaIdSet.has(c.id));
   slot.removed = true;
   next.discardPile.push(...playedCards, slot.card);
+
+  // Any match breaks a consecutive pass streak and clears unaccepted trade offers
+  next.consecutivePasses = 0;
+  next.passedStreakIndices = [];
+  next.tradeOffers = {};
 
   // Step 3: Reveal pyramid cards that are no longer overlapped
   const revealedSlots = [];
@@ -510,9 +930,13 @@ export function playMove(currentState, move, rng = Math.random) {
       next.ultimatches += 1;
     }
     next.status = 'won';
+    next.phase = 'finished';
     next.lastEvent = {
       type: evaluation.isUltimatch ? 'ultimatch' : 'match',
+      playerIndex,
       playedCards,
+      handCardIds,
+      altaCardIds,
       targetCard: slot.card,
       targetPos: { row: slot.row, col: slot.col },
       evaluation,
@@ -524,26 +948,63 @@ export function playMove(currentState, move, rng = Math.random) {
     return next;
   }
 
-  // Step 4: Get Ultimatch rewards (keep both cards in hand in solo mode)
+  // Step 4 / 5: Get Ultimatch rewards
   if (evaluation.isUltimatch) {
     next.ultimatches += 1;
     const reward = drawCardsFromDeck(next, 2, rng);
     drawnCards = reward.drawn;
     reshuffled = reward.reshuffled;
-    player.hand.push(...drawnCards);
+
+    const keepBoth = next.mode === 'solitaire' || Boolean(next.rules?.keepBothUltimatchInHand);
+    if (keepBoth || drawnCards.length <= 1) {
+      player.hand.push(...drawnCards);
+    } else {
+      // Standard Multiplayer: current player chooses 1 drawn card for their hand & 1 for alta-hand
+      next.phase = 'ultimatch-reward';
+      next.pendingUltimatchReward = {
+        playerIndex,
+        cards: drawnCards,
+        reshuffled,
+      };
+      next.lastEvent = {
+        type: 'ultimatch-pending',
+        playerIndex,
+        playedCards,
+        handCardIds,
+        altaCardIds,
+        targetCard: slot.card,
+        targetPos: { row: slot.row, col: slot.col },
+        evaluation,
+        revealedSlots,
+        drawnCards,
+        reshuffled,
+        turn: currentState.turn,
+      };
+      return next;
+    }
   }
 
+  // Advance turn
   next.turn += 1;
+  next.tradesUsedThisTurn = 0;
 
-  // Check loss condition: in Solitaire, if you cannot make a match on your next turn, you lose
-  const availableMoves = findAllValidMoves(next);
-  if (availableMoves.length === 0) {
-    next.status = 'lost';
+  if (next.mode === 'multiplayer') {
+    next.currentPlayerIndex = (playerIndex + 1) % next.players.length;
+  } else {
+    // Solitaire: if no valid match remains, game ends in a loss
+    const availableMoves = findAllValidMoves(next);
+    if (availableMoves.length === 0) {
+      next.status = 'lost';
+      next.phase = 'finished';
+    }
   }
 
   next.lastEvent = {
     type: evaluation.isUltimatch ? 'ultimatch' : 'match',
+    playerIndex,
     playedCards,
+    handCardIds,
+    altaCardIds,
     targetCard: slot.card,
     targetPos: { row: slot.row, col: slot.col },
     evaluation,
@@ -557,21 +1018,67 @@ export function playMove(currentState, move, rng = Math.random) {
 }
 
 /**
- * Find every valid 1-card and 2-card move for the current player.
+ * Multiplayer Step 5: Resolve a pending Ultimatch reward by choosing which of the 2 drawn cards
+ * goes to the active player's hand; the other is placed faceup in the alta-hand.
+ */
+export function resolveUltimatchReward(currentState, keepCardId) {
+  if (currentState.phase !== 'ultimatch-reward' || !currentState.pendingUltimatchReward) {
+    throw new Error('No Ultimatch reward is waiting to be resolved.');
+  }
+
+  const next = cloneState(currentState);
+  const { playerIndex, cards, reshuffled } = next.pendingUltimatchReward;
+  const keptCard = cards.find((c) => c.id === keepCardId);
+  if (!keptCard) {
+    throw new Error(`Card ${keepCardId} is not one of the drawn Ultimatch reward cards.`);
+  }
+
+  const altaCard = cards.find((c) => c.id !== keepCardId) || null;
+  next.players[playerIndex].hand.push(keptCard);
+  if (altaCard) {
+    next.altaHand.push(altaCard);
+  }
+
+  next.pendingUltimatchReward = null;
+  next.phase = 'playing';
+  next.turn += 1;
+  next.tradesUsedThisTurn = 0;
+  next.currentPlayerIndex = (playerIndex + 1) % next.players.length;
+
+  next.lastEvent = {
+    type: 'ultimatch-resolved',
+    playerIndex,
+    keptCard,
+    altaCard,
+    reshuffled,
+  };
+
+  return next;
+}
+
+/**
+ * Find every valid 1-card and 2-card move for the active player (combining hand and alta-hand).
  */
 export function findAllValidMoves(state) {
   const hand = getActiveHand(state);
+  const alta = state.mode === 'multiplayer' ? state.altaHand : [];
+  const pool = [
+    ...hand.map((card) => ({ card, source: 'hand' })),
+    ...alta.map((card) => ({ card, source: 'alta' })),
+  ];
   const targets = getPlayablePyramidSlots(state.pyramid);
   const moves = [];
 
   for (const slot of targets) {
     // 1-card moves
-    for (let i = 0; i < hand.length; i++) {
-      const eval1 = evaluateMatch([hand[i]], slot.card);
+    for (let i = 0; i < pool.length; i++) {
+      const p1 = pool[i];
+      const eval1 = evaluateMatch([p1.card], slot.card);
       if (eval1.valid) {
         moves.push({
-          handCardIds: [hand[i].id],
-          playedCards: [hand[i]],
+          handCardIds: p1.source === 'hand' ? [p1.card.id] : [],
+          altaCardIds: p1.source === 'alta' ? [p1.card.id] : [],
+          playedCards: [p1.card],
           targetRow: slot.row,
           targetCol: slot.col,
           targetCard: slot.card,
@@ -581,13 +1088,23 @@ export function findAllValidMoves(state) {
     }
 
     // 2-card moves
-    for (let i = 0; i < hand.length; i++) {
-      for (let j = i + 1; j < hand.length; j++) {
-        const eval2 = evaluateMatch([hand[i], hand[j]], slot.card);
+    for (let i = 0; i < pool.length; i++) {
+      for (let j = i + 1; j < pool.length; j++) {
+        const p1 = pool[i];
+        const p2 = pool[j];
+        const eval2 = evaluateMatch([p1.card, p2.card], slot.card);
         if (eval2.valid) {
+          const handCardIds = [];
+          const altaCardIds = [];
+          if (p1.source === 'hand') handCardIds.push(p1.card.id);
+          else altaCardIds.push(p1.card.id);
+          if (p2.source === 'hand') handCardIds.push(p2.card.id);
+          else altaCardIds.push(p2.card.id);
+
           moves.push({
-            handCardIds: [hand[i].id, hand[j].id],
-            playedCards: [hand[i], hand[j]],
+            handCardIds,
+            altaCardIds,
+            playedCards: [p1.card, p2.card],
             targetRow: slot.row,
             targetCol: slot.col,
             targetCard: slot.card,
@@ -607,7 +1124,6 @@ export function findAllValidMoves(state) {
 function countImmediateReveals(pyramid, row, col) {
   if (row === 0) return 0;
   let reveals = 0;
-  // Left parent is (row - 1, col - 1), whose other child is (row, col - 1)
   if (col - 1 >= 0) {
     const parent = pyramid[row - 1][col - 1];
     const sibling = pyramid[row][col - 1];
@@ -615,7 +1131,6 @@ function countImmediateReveals(pyramid, row, col) {
       reveals += 1;
     }
   }
-  // Right parent is (row - 1, col), whose other child is (row, col + 1)
   if (col < pyramid[row - 1].length) {
     const parent = pyramid[row - 1][col];
     const sibling = pyramid[row][col + 1];
@@ -629,9 +1144,9 @@ function countImmediateReveals(pyramid, row, col) {
 /**
  * Recommend the strategically strongest move as a Hint.
  * Priority:
- * 1. Ultimatches (net 0 cards spent! huge advantage), preferring ones that reveal a pyramid card
- * 2. 1-card matches (net -1 card), preferring ones that reveal a pyramid card & spend secondary colors first
- * 3. 2-card regular matches (net -2 cards), preferring reveals
+ * 1. Ultimatches (draws 2 cards!), preferring ones that reveal a pyramid card
+ * 2. 1-card matches, preferring ones that reveal a pyramid card & preserve primaries
+ * 3. 2-card regular matches, preferring reveals
  */
 export function getBestHint(state) {
   const moves = findAllValidMoves(state);
@@ -652,10 +1167,15 @@ export function getBestHint(state) {
     // Prefer moves that uncover new pyramid cards
     score += reveals * 80;
 
-    // Slight preference for clearing higher rows when equal (gets closer to apex)
+    // Slight preference for clearing higher rows when equal
     score += (state.rows - move.targetRow) * 5;
 
-    // Preserve primary colors when possible on non-Ultimatch plays (primaries are more versatile for future Ultimatches)
+    // In multiplayer, slightly prefer involving a hand card so shared alta-hand stays rich when equal
+    if (state.mode === 'multiplayer' && move.handCardIds.length > 0 && !move.evaluation.isUltimatch) {
+      score += 8;
+    }
+
+    // Preserve primary colors when possible on non-Ultimatch plays
     if (!move.evaluation.isUltimatch) {
       for (const card of move.playedCards) {
         if (COLOR_META[card.color].type === 'secondary') {

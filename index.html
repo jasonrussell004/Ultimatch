@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ultimatch — Solitaire Card Game</title>
-  <meta name="description" content="Play Ultimatch Solitaire online. Clear the 5-row pyramid by matching numbers, colors, arithmetic, and additive color mixing to score Ultimatches.">
+  <title>Ultimatch — Solitaire &amp; Pass-and-Play Card Game</title>
+  <meta name="description" content="Play Ultimatch online in Solitaire or 2–5 Player Pass & Play cooperative mode. Clear the pyramid using numbers, colors, arithmetic, color mixing, silent trades, and Ultimatches.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23182A23'/%3E%3Crect x='10' y='8' width='44' height='48' rx='7' fill='%23FFFDF9'/%3E%3Crect x='14' y='12' width='36' height='40' rx='4' fill='%23EC721E'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='28' fill='%23FFFFFF'%3E5%3C/text%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -26,7 +26,9 @@
         </div>
         <div class="brand-text">
           <h1 class="brand-title">ULTIMATCH</h1>
-          <span class="brand-mode">Solitaire</span>
+          <button type="button" class="brand-mode-btn" id="btn-mode-badge" title="Switch mode or configure players">
+            Solitaire
+          </button>
         </div>
       </div>
 
@@ -54,7 +56,7 @@
           </svg>
           <span>Rules</span>
         </button>
-        <button type="button" class="icon-btn" id="btn-stats" aria-label="Statistics" title="Solitaire Statistics">
+        <button type="button" class="icon-btn" id="btn-stats" aria-label="Statistics" title="Statistics">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 20V10"/>
             <path d="M12 20V4"/>
@@ -74,11 +76,17 @@
             <line x1="17" y1="9" x2="23" y2="15"/>
           </svg>
         </button>
-        <button type="button" class="btn-new-deal" id="btn-new-game" title="Deal a fresh game (N)">
-          New Deal
+        <button type="button" class="btn-new-deal" id="btn-new-game" title="Start a new Solitaire or Pass & Play game">
+          New Game
         </button>
       </nav>
     </header>
+
+    <!-- Multiplayer Roster Strip (visible in Pass & Play mode) -->
+    <section class="roster-bar hidden" id="roster-bar" aria-label="Players and turn order">
+      <div class="roster-list" id="roster-list"></div>
+      <div class="roster-status" id="roster-status"></div>
+    </section>
 
     <!-- Main Felt Play Area -->
     <main class="play-area">
@@ -110,8 +118,8 @@
           </div>
         </aside>
 
-        <!-- 5-Row Pyramid -->
-        <div class="pyramid-stage" id="pyramid-stage" role="region" aria-label="5-row card pyramid">
+        <!-- 5- or 6-Row Pyramid -->
+        <div class="pyramid-stage" id="pyramid-stage" role="region" aria-label="Card pyramid">
           <!-- Rendered dynamically by app.js -->
         </div>
 
@@ -143,7 +151,7 @@
             </li>
           </ul>
           <div class="aid-divider"></div>
-          <div class="aid-ulti-note">
+          <div class="aid-ulti-note" id="aid-ulti-note">
             <strong>ULTIMATCH!</strong>
             <span>Match <em>both</em> number &amp; color with 2 cards to draw <strong>+2</strong> into your hand.</span>
           </div>
@@ -159,6 +167,18 @@
         <div class="action-buttons">
           <button type="button" class="btn-play" id="btn-play-match" disabled>
             Play Match
+          </button>
+          <button type="button" class="btn-secondary hidden" id="btn-trade" title="Trade a card silently with a teammate (T)">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="17 1 21 5 17 9"/>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+              <polyline points="7 23 3 19 7 15"/>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+            </svg>
+            <span id="btn-trade-label">Trade</span>
+          </button>
+          <button type="button" class="btn-secondary hidden" id="btn-pass" disabled title="Pass turn and draw 1 card">
+            Pass (+1)
           </button>
           <button type="button" class="btn-secondary" id="btn-clear-selection" disabled title="Clear selection (Esc)">
             Clear
@@ -181,27 +201,193 @@
         </div>
       </section>
 
-      <!-- Player Hand Dock -->
-      <section class="hand-dock" aria-label="Your hand">
-        <div class="hand-header">
-          <div class="hand-meta">
-            <h2 class="hand-title">Your Hand</h2>
-            <span class="hand-badge" id="hand-count">13 cards</span>
-            <span class="hand-selection-note" id="hand-selected-note"></span>
-          </div>
-          <div class="hand-controls">
-            <div class="sort-toggle" role="group" aria-label="Sort hand">
-              <button type="button" class="sort-btn active" id="btn-sort-color" data-sort="color">By Color</button>
-              <button type="button" class="sort-btn" id="btn-sort-number" data-sort="number">By Number</button>
+      <!-- Bottom Hands Row (Full-width in Solitaire; side-by-side Alta-Hand + Player Hand in Pass & Play) -->
+      <div class="hands-row">
+        <!-- Shared Alta-Hand Dock (visible in Multiplayer Pass & Play) -->
+        <section class="alta-dock hidden" id="alta-dock" aria-label="Shared Alta-Hand">
+          <div class="alta-header">
+            <div class="alta-meta">
+              <h2 class="alta-title">Alta-Hand</h2>
+              <span class="hand-badge" id="alta-count">0 cards</span>
+              <span class="alta-hint" id="alta-hint">Shared public cards</span>
             </div>
+          </div>
+          <div class="alta-tray" id="alta-tray" role="list" aria-label="Cards in the shared alta-hand"></div>
+        </section>
+
+        <!-- Player Hand Dock (includes inline Pass & Play Privacy Shield) -->
+        <section class="hand-dock" aria-label="Active player hand">
+          <div class="hand-header">
+            <div class="hand-meta">
+              <h2 class="hand-title" id="hand-title">Your Hand</h2>
+              <span class="hand-badge" id="hand-count">13 cards</span>
+              <span class="hand-selection-note" id="hand-selected-note"></span>
+            </div>
+            <div class="hand-controls">
+              <button type="button" class="btn-secondary btn-compact hidden" id="btn-hide-hand" title="Shield your hand while discussing the alta-hand">
+                Hide Hand
+              </button>
+              <div class="sort-toggle" role="group" aria-label="Sort hand">
+                <button type="button" class="sort-btn active" id="btn-sort-color" data-sort="color">By Color</button>
+                <button type="button" class="sort-btn" id="btn-sort-number" data-sort="number">By Number</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Inline Privacy Shield (keeps public pyramid & alta-hand visible while hiding private hand) -->
+          <div class="privacy-shield hidden" id="privacy-shield" aria-live="polite">
+            <div class="privacy-shield-inner">
+              <p class="privacy-recap" id="privacy-recap"></p>
+              <h3 class="privacy-heading" id="privacy-heading">Pass the device to Player 1</h3>
+              <p class="privacy-sub" id="privacy-sub">The pyramid and alta-hand remain public. Tap below once only the active player can see the screen.</p>
+              <button type="button" class="btn-play" id="btn-reveal-hand">Reveal Hand</button>
+            </div>
+          </div>
+
+          <div class="hand-tray" id="hand-tray" role="list" aria-label="Cards in active player's hand">
+            <!-- Rendered dynamically by app.js -->
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Game Setup / Mode Switch Modal -->
+  <div class="modal-backdrop hidden" id="modal-setup" role="dialog" aria-modal="true" aria-labelledby="setup-modal-title">
+    <div class="modal-sheet modal-setup-sheet">
+      <div class="modal-header">
+        <div>
+          <h2 id="setup-modal-title">New Game Setup</h2>
+          <p class="modal-subtitle">Choose Solitaire or 2–5 Player Pass &amp; Play</p>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="modal-setup" aria-label="Close setup">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="mode-tabs" role="tablist" aria-label="Game mode">
+          <button type="button" class="mode-tab active" id="tab-mode-solitaire" role="tab" aria-selected="true" data-mode="solitaire">
+            <strong>Solitaire</strong>
+            <span>1 Player · 5-Row Pyramid</span>
+          </button>
+          <button type="button" class="mode-tab" id="tab-mode-multiplayer" role="tab" aria-selected="false" data-mode="multiplayer">
+            <strong>Pass &amp; Play</strong>
+            <span>2–5 Players · Co-op</span>
+          </button>
+        </div>
+
+        <!-- Solitaire Panel -->
+        <div class="setup-panel" id="setup-panel-solitaire">
+          <div class="setup-summary-card">
+            <p><strong>Solo Challenge:</strong> Clear a 5-row pyramid (15 cards) with a 13-card starting hand. No alta-hand, trading, or passing — score Ultimatches to keep drawing +2 cards!</p>
+          </div>
+          <div class="setup-actions">
+            <button type="button" class="btn-play" id="btn-start-solitaire">Deal Solitaire Game</button>
           </div>
         </div>
 
-        <div class="hand-tray" id="hand-tray" role="list" aria-label="Cards in your hand">
-          <!-- Rendered dynamically by app.js -->
+        <!-- Multiplayer Pass & Play Panel -->
+        <div class="setup-panel hidden" id="setup-panel-multiplayer">
+          <div class="setup-section">
+            <label class="setup-label">Number of Players</label>
+            <div class="player-count-row" id="player-count-row" role="group" aria-label="Number of players">
+              <button type="button" class="count-btn active" data-count="2">2 Players</button>
+              <button type="button" class="count-btn" data-count="3">3 Players</button>
+              <button type="button" class="count-btn" data-count="4">4 Players</button>
+              <button type="button" class="count-btn" data-count="5">5 Players</button>
+            </div>
+            <p class="setup-deal-note" id="setup-deal-note">
+              5-row pyramid (15 cards) · 6 cards each · +1 deck card added to Alta-Hand
+            </p>
+          </div>
+
+          <div class="setup-section">
+            <label class="setup-label">Player Names <span class="setup-label-hint">(clockwise from dealer's left)</span></label>
+            <div class="player-names-grid" id="player-names-grid"></div>
+          </div>
+
+          <div class="setup-section">
+            <label class="setup-label">Official Difficulty Options</label>
+            <div class="modifiers-grid">
+              <label class="mod-row">
+                <span>Starting Alta-Hand bonus (Easier)</span>
+                <select id="opt-extra-alta" class="mod-select">
+                  <option value="0">Standard (+0)</option>
+                  <option value="1">Easier (+1 card)</option>
+                  <option value="2">Much Easier (+2 cards)</option>
+                </select>
+              </label>
+              <label class="mod-check">
+                <input type="checkbox" id="opt-two-trades">
+                <span>Allow <strong>2 trades</strong> per turn <em>(Easier)</em></span>
+              </label>
+              <label class="mod-check">
+                <input type="checkbox" id="opt-remove-alta">
+                <span>Randomly remove <strong>1 card</strong> from starting Alta-Hand <em>(Harder)</em></span>
+              </label>
+              <label class="mod-check">
+                <input type="checkbox" id="opt-keep-both">
+                <span>Keep <strong>both</strong> Ultimatch cards in hand, none to Alta-Hand <em>(Harder)</em></span>
+              </label>
+              <label class="mod-check mod-check-divider">
+                <input type="checkbox" id="opt-privacy-curtain" checked>
+                <span>Show <strong>Privacy Shield</strong> between player turns (Pass &amp; Play)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="setup-actions">
+            <button type="button" class="btn-play" id="btn-start-multiplayer">Start Pass &amp; Play</button>
+          </div>
         </div>
-      </section>
-    </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- Silent Trade Modal (Multiplayer Pass & Play) -->
+  <div class="modal-backdrop hidden" id="modal-trade" role="dialog" aria-modal="true" aria-labelledby="trade-modal-title">
+    <div class="modal-sheet modal-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="trade-modal-title">Silent Card Trade</h2>
+          <p class="modal-subtitle" id="trade-modal-subtitle">Teammates may silently offer 1 card facedown. No talking about or showing cards in hand!</p>
+        </div>
+        <button type="button" class="modal-close" data-close-modal="modal-trade" aria-label="Close trade">&times;</button>
+      </div>
+      <div class="modal-body" id="trade-modal-body">
+        <!-- Rendered dynamically for either Current Player overview or Teammate Peek/Offer -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Alta-Hand Reveal Modal (end of Setup Step 4) -->
+  <div class="modal-backdrop hidden" id="modal-alta-reveal" role="dialog" aria-modal="true" aria-labelledby="alta-reveal-title">
+    <div class="modal-sheet modal-wide modal-centered">
+      <div class="modal-header">
+        <div>
+          <h2 id="alta-reveal-title">Alta-Hand Revealed!</h2>
+          <p class="modal-subtitle" id="alta-reveal-subtitle"></p>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="reveal-cards-row" id="alta-reveal-cards"></div>
+        <p class="reveal-starter-banner" id="alta-reveal-starter"></p>
+        <div class="setup-actions">
+          <button type="button" class="btn-play" id="btn-alta-reveal-continue">Begin Game</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Multiplayer Ultimatch Reward Choice Modal -->
+  <div class="modal-backdrop hidden" id="modal-ultimatch-reward" role="dialog" aria-modal="true" aria-labelledby="reward-modal-title">
+    <div class="modal-sheet modal-centered">
+      <div class="gameover-badge is-win" aria-hidden="true">★</div>
+      <h2 id="reward-modal-title">ULTIMATCH Reward!</h2>
+      <p class="gameover-subtitle" id="reward-modal-subtitle">Choose 1 card to keep in your hand. The other will be placed faceup in the shared Alta-Hand.</p>
+      <div class="reward-choices" id="reward-choices"></div>
+      <div class="setup-actions">
+        <button type="button" class="btn-play is-ultimatch-ready" id="btn-confirm-reward" disabled>Confirm Reward</button>
+      </div>
+    </div>
   </div>
 
   <!-- Rules & Player Aid Modal -->
@@ -209,62 +395,53 @@
     <div class="modal-sheet modal-wide">
       <div class="modal-header">
         <div>
-          <h2 id="rules-modal-title">Ultimatch Solitaire — Rules &amp; Player Aid</h2>
-          <p class="modal-subtitle">Based on the official Fireside Games rulebook</p>
+          <h2 id="rules-modal-title">Ultimatch — Rules &amp; Player Aid</h2>
+          <p class="modal-subtitle">Based on the official Fireside Games rulebook (1–5 Players)</p>
         </div>
         <button type="button" class="modal-close" data-close-modal="modal-rules" aria-label="Close rules">&times;</button>
       </div>
       <div class="modal-body rules-grid">
         <div class="rules-block">
           <h3>Objective &amp; Setup</h3>
-          <p>Clear every card from the <strong>5-row pyramid (15 cards)</strong> before you run out of valid matches. The deck has <strong>48 unique cards</strong> (Red, Orange, Yellow, Green, Blue, Purple numbered 1–8).</p>
+          <p>Work solo or together as a team to clear every card in the pyramid using a <strong>48-card unique deck</strong> (6 colors × 1–8).</p>
           <ul>
-            <li>You start with <strong>13 cards</strong> in your hand and <strong>20 cards</strong> in the draw pile.</li>
-            <li>The bottom row of the pyramid starts faceup. Upper cards flip faceup once <strong>both</strong> cards overlapping them below are removed.</li>
-            <li>In solitaire mode, there is <strong>no alta-hand, no trading, and no passing</strong>. If you cannot make a match, the game ends in a loss.</li>
+            <li><strong>1–3 Players:</strong> 5-row pyramid (15 cards). Hands: 1p = 13, 2p = 6, 3p = 4.</li>
+            <li><strong>4–5 Players:</strong> 6-row pyramid (21 cards). Hands: 4p = 5, 5p = 4.</li>
+            <li><strong>Alta-Hand (2–5p):</strong> Each player secretly donates 1 card faceup to the shared alta-hand (+1 from deck in 2–3p). Highest donor starts!</li>
           </ul>
         </div>
 
         <div class="rules-block">
           <h3>Ways to Make a Match</h3>
-          <p>Play <strong>1 card</strong> from your hand matching a faceup pyramid card by:</p>
+          <p>Play <strong>1 card</strong> (from hand or alta-hand) matching a faceup pyramid card by <strong>same number</strong> or <strong>same color</strong> — or play <strong>2 cards</strong> that have:</p>
           <ul>
-            <li><strong>Same number</strong> (any color) — e.g. Green 5 matches Orange 5</li>
-            <li><strong>Same color</strong> (any number) — e.g. Orange 3 matches Orange 5</li>
-          </ul>
-          <p>Or play <strong>2 cards</strong> from your hand that have:</p>
-          <ul>
-            <li><strong>Addition:</strong> numbers add to the target (e.g. 2 + 3 = 5, any colors)</li>
-            <li><strong>Subtraction:</strong> difference equals the target (e.g. 7 − 2 = 5, any colors)</li>
-            <li><strong>Color Mixing:</strong> two primary colors mix additively to create a secondary target color (any numbers):
+            <li><strong>Addition / Subtraction:</strong> numbers add or subtract to match the target (any colors).</li>
+            <li><strong>Additive Color Mixing:</strong> two primaries mix to a secondary target (any numbers):
               <div class="inline-mixes">
                 <span class="swatch-pill sw-orange">Red + Yellow = Orange</span>
                 <span class="swatch-pill sw-green">Yellow + Blue = Green</span>
                 <span class="swatch-pill sw-purple">Red + Blue = Purple</span>
               </div>
-              <em>Additive only — you cannot subtract colors (Green − Yellow ≠ Blue).</em>
+              <em>Additive only (Green − Yellow ≠ Blue).</em>
             </li>
           </ul>
         </div>
 
         <div class="rules-block rules-block-gold">
-          <h3>★ Scoring an ULTIMATCH! (+2 Cards)</h3>
-          <p>Match <strong>both the number AND the color</strong> of a faceup pyramid card using 2 cards:</p>
+          <h3>★ ULTIMATCH! (+2 Cards)</h3>
+          <p>Match <strong>both number AND color</strong> with 2 cards (same color pair + math, OR primary color mix + math — primaries still combine when subtracting!).</p>
           <ul>
-            <li><strong>Same color pair + math:</strong> e.g. <em>Orange 1 + Orange 4</em> → Orange 5, or <em>Blue 8 − Blue 2</em> → Blue 6.</li>
-            <li><strong>Primary color mix + math:</strong> e.g. <em>Yellow 8 − Red 3</em> → Orange 5 (primaries still mix whether adding or subtracting!).</li>
+            <li><strong>Solitaire:</strong> Draw 2 cards and keep both in your hand.</li>
+            <li><strong>Multiplayer:</strong> Draw 2 cards — choose <strong>1 for your hand</strong> and place the other faceup in the <strong>alta-hand</strong>.</li>
           </ul>
-          <p><strong>Reward:</strong> Draw <strong>2 cards</strong> from the draw pile and add both to your hand. If the draw pile empties, the discard pile is automatically reshuffled.</p>
         </div>
 
         <div class="rules-block">
-          <h3>Shortcuts &amp; Controls</h3>
-          <ul class="shortcut-list">
-            <li><kbd>Click</kbd> Select 1–2 hand cards &amp; 1 faceup pyramid card (in any order)</li>
-            <li><kbd>Double-Click</kbd> Quick-play a 1-card match onto a target card</li>
-            <li><kbd>Enter</kbd> Play the currently selected match</li>
-            <li><kbd>Esc</kbd> Clear selection</li>
-            <li><kbd>Z</kbd> Undo last move &nbsp;·&nbsp; <kbd>H</kbd> Show Hint &nbsp;·&nbsp; <kbd>S</kbd> Toggle Sort</li>
+          <h3>Multiplayer Trading &amp; Passing</h3>
+          <ul>
+            <li><strong>Silent Trade:</strong> Before matching, teammates may silently offer 1 card facedown (gestures OK, no words or showing cards). Pick 1 teammate to swap facedown with (empty-handed players may still be given a card).</li>
+            <li><strong>Passing:</strong> You must match if you can using your hand. If no match exists — or only alta-hand-only matches exist — you may <strong>Pass</strong> and draw 1 card. If <strong>all players pass in a row</strong>, the team loses!</li>
+            <li><strong>Shortcuts:</strong> <kbd>Enter</kbd> Play · <kbd>Esc</kbd> Clear · <kbd>Z</kbd> Undo · <kbd>H</kbd> Hint · <kbd>S</kbd> Sort</li>
           </ul>
         </div>
       </div>
@@ -292,7 +469,7 @@
     <div class="modal-sheet">
       <div class="modal-header">
         <div>
-          <h2 id="stats-modal-title">Solitaire Statistics</h2>
+          <h2 id="stats-modal-title">Statistics</h2>
           <p class="modal-subtitle">Saved locally in your browser</p>
         </div>
         <button type="button" class="modal-close" data-close-modal="modal-stats" aria-label="Close statistics">&times;</button>
@@ -314,8 +491,9 @@
       <p class="gameover-subtitle" id="gameover-subtitle"></p>
       <div class="gameover-metrics" id="gameover-metrics"></div>
       <div class="gameover-actions">
-        <button type="button" class="btn-play" id="btn-play-again">Deal New Game</button>
-        <button type="button" class="btn-secondary hidden" id="btn-gameover-undo">Undo Last Move</button>
+        <button type="button" class="btn-play" id="btn-play-again">Play Again</button>
+        <button type="button" class="btn-secondary" id="btn-gameover-setup">Change Mode</button>
+        <button type="button" class="btn-secondary hidden" id="btn-gameover-undo">Undo</button>
         <button type="button" class="btn-secondary" data-close-modal="modal-gameover">Inspect Board</button>
       </div>
     </div>

@@ -183,13 +183,22 @@ button:focus-visible,
   color: var(--ink-primary);
 }
 
-.brand-mode {
-  font-size: 0.78rem;
-  font-weight: 600;
+.brand-mode-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(235, 185, 85, 0.34);
+  background: rgba(235, 185, 85, 0.12);
+  font-size: 0.72rem;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.08em;
   color: var(--accent-gold);
-  opacity: 0.92;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.brand-mode-btn:hover {
+  background: rgba(235, 185, 85, 0.22);
+  border-color: rgba(235, 185, 85, 0.56);
 }
 
 .hud-stats {
@@ -295,10 +304,10 @@ button:focus-visible,
 /* Floating Event Toast */
 .toast-banner {
   position: fixed;
-  top: 78px;
-  right: 24px;
-  transform: translateY(-10px);
-  z-index: 40;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%) translateY(14px);
+  z-index: 45;
   pointer-events: none;
   opacity: 0;
   padding: 9px 18px;
@@ -318,7 +327,7 @@ button:focus-visible,
 
 .toast-banner.visible {
   opacity: 1;
-  transform: translateY(0);
+  transform: translateX(-50%) translateY(0);
 }
 
 .toast-banner.toast-ultimatch {
@@ -1482,6 +1491,713 @@ kbd {
 }
 
 /* ==========================================================================
+   Pass & Play Multiplayer Components
+   ========================================================================== */
+.hands-row {
+  display: block;
+}
+
+.tabletop.mode-multiplayer {
+  --card-w: clamp(58px, 7.2vw, 82px);
+  --pyramid-overlap: calc(var(--card-h) * -0.57);
+  --hand-card-w: clamp(56px, 6.1vw, 74px);
+  gap: 8px;
+  padding-top: 9px;
+  padding-bottom: 10px;
+}
+
+.tabletop.mode-multiplayer .play-area {
+  gap: 8px;
+}
+
+.tabletop.mode-multiplayer .hands-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
+.tabletop.mode-multiplayer .hand-dock,
+.tabletop.mode-multiplayer .alta-dock {
+  padding: 9px 14px 10px;
+}
+
+.tabletop.mode-multiplayer .hand-tray {
+  padding-top: 10px;
+  min-height: calc(var(--hand-card-h) + 12px);
+}
+
+.tabletop.pyramid-6-rows {
+  --card-w: clamp(48px, 5.8vw, 68px);
+  --pyramid-overlap: calc(var(--card-h) * -0.65);
+  --pyramid-gap: clamp(6px, 0.85vw, 10px);
+}
+
+.tabletop.pyramid-6-rows .pyramid-stage {
+  min-height: calc(var(--card-h) * 2.75);
+  padding: 2px 0;
+}
+
+.tabletop.pyramid-6-rows .pile-slot .card-back-crest {
+  font-size: 6px;
+  letter-spacing: 0.01em;
+  padding: 3px 1px;
+}
+
+/* Player Roster Strip */
+.roster-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--surface-glass);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  backdrop-filter: blur(8px);
+  flex-wrap: wrap;
+}
+
+.roster-list {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.roster-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.roster-pill.is-active {
+  background: rgba(235, 185, 85, 0.16);
+  border-color: rgba(235, 185, 85, 0.52);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.roster-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.roster-pill.is-active .roster-dot {
+  background: var(--accent-gold);
+  box-shadow: 0 0 0 3px rgba(235, 185, 85, 0.25);
+}
+
+.roster-card-count {
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.26);
+  color: var(--ink-primary);
+}
+
+.roster-tag {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+}
+
+.roster-tag.tag-offer {
+  background: rgba(93, 211, 158, 0.2);
+  color: var(--accent-ok);
+}
+
+.roster-tag.tag-passed {
+  background: rgba(242, 121, 121, 0.18);
+  color: var(--accent-err);
+}
+
+.roster-tag.tag-donated {
+  background: rgba(235, 185, 85, 0.2);
+  color: var(--accent-gold);
+}
+
+.roster-status {
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pass-streak-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: rgba(242, 121, 121, 0.18);
+  border: 1px solid rgba(242, 121, 121, 0.4);
+  color: #ffb0b0;
+}
+
+.pass-streak-pill.is-critical {
+  background: rgba(217, 56, 72, 0.34);
+  border-color: rgba(242, 121, 121, 0.75);
+  color: #ffe3e3;
+}
+
+/* Shared Alta-Hand Dock */
+.alta-dock {
+  background: rgba(18, 35, 29, 0.78);
+  border: 1px solid rgba(235, 185, 85, 0.26);
+  border-radius: 16px;
+  padding: 10px 16px 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
+.alta-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.alta-meta {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.alta-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--accent-gold);
+  letter-spacing: 0.02em;
+}
+
+.alta-hint {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.alta-tray {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 10px;
+  min-height: calc(var(--hand-card-h) * 0.88 + 14px);
+  padding: 10px 6px 2px;
+  overflow-x: auto;
+}
+
+.alta-card-wrap {
+  width: calc(var(--hand-card-w) * 0.88);
+  height: calc(var(--hand-card-h) * 0.88);
+  flex-shrink: 0;
+  position: relative;
+}
+
+.alta-card-wrap .card-number {
+  font-size: calc(var(--hand-card-w) * 0.49);
+}
+
+.alta-card-wrap .card-btn:hover:not(.is-selected):not(:disabled) {
+  transform: translateY(-9px) scale(1.04);
+}
+
+.alta-card-wrap .card-btn.is-selected {
+  transform: translateY(-14px) scale(1.06);
+}
+
+.alta-card-wrap .card-btn.is-selected .card-face {
+  box-shadow:
+    0 0 0 3px var(--accent-gold),
+    0 14px 28px rgba(0, 0, 0, 0.52);
+}
+
+.alta-empty-msg {
+  color: var(--ink-muted);
+  font-size: 0.84rem;
+  align-self: center;
+  margin: 0;
+}
+
+/* Contextual Pass & Compact Buttons */
+.btn-compact {
+  padding: 5px 10px;
+  font-size: 0.78rem;
+}
+
+.btn-pass-urgent {
+  background: rgba(242, 121, 121, 0.22);
+  border-color: rgba(242, 121, 121, 0.58);
+  color: #ffe0e0;
+}
+
+.btn-pass-urgent:hover:not(:disabled) {
+  background: rgba(242, 121, 121, 0.34);
+}
+
+.hand-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Inline Pass & Play Privacy Shield (covers private hand while keeping public board visible) */
+.privacy-shield {
+  min-height: calc(var(--hand-card-h) + 22px);
+  border-radius: 13px;
+  background: rgba(11, 22, 18, 0.86);
+  border: 1px dashed rgba(235, 185, 85, 0.36);
+  display: grid;
+  place-items: center;
+  padding: 18px 20px;
+  text-align: center;
+}
+
+.privacy-shield-inner {
+  max-width: 520px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+.privacy-recap {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--accent-gold);
+  font-weight: 600;
+}
+
+.privacy-recap:empty {
+  display: none;
+}
+
+.privacy-heading {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.24rem;
+  color: var(--ink-primary);
+}
+
+.privacy-sub {
+  margin: 0 0 6px;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+/* Game Setup Modal */
+.modal-setup-sheet {
+  max-width: 560px;
+}
+
+.modal-centered {
+  text-align: center;
+}
+
+.modal-centered .modal-header {
+  justify-content: center;
+}
+
+.mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.mode-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.04);
+  text-align: left;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.mode-tab strong {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  color: var(--ink-primary);
+}
+
+.mode-tab span {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.mode-tab.active {
+  background: rgba(235, 185, 85, 0.14);
+  border-color: rgba(235, 185, 85, 0.56);
+}
+
+.mode-tab.active strong {
+  color: var(--accent-gold);
+}
+
+.setup-summary-card {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 14px 16px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  margin-bottom: 16px;
+}
+
+.setup-summary-card p {
+  margin: 0;
+}
+
+.setup-section {
+  margin-bottom: 15px;
+}
+
+.setup-label {
+  display: block;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  margin-bottom: 7px;
+}
+
+.setup-label-hint {
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.player-count-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.count-btn {
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.count-btn.active {
+  background: rgba(235, 185, 85, 0.18);
+  border-color: rgba(235, 185, 85, 0.6);
+  color: var(--accent-gold);
+}
+
+.setup-deal-note {
+  margin: 7px 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.player-names-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.player-name-input {
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(0, 0, 0, 0.24);
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 0.86rem;
+}
+
+.player-name-input:focus {
+  outline: 2px solid var(--accent-gold);
+  border-color: transparent;
+}
+
+.modifiers-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 11px 13px;
+}
+
+.mod-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.83rem;
+  color: var(--ink-secondary);
+}
+
+.mod-select {
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: #13231d;
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 0.81rem;
+}
+
+.mod-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.83rem;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.mod-check input {
+  accent-color: var(--accent-gold);
+  width: 15px;
+  height: 15px;
+}
+
+.mod-check-divider {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.setup-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+/* Silent Trade Modal */
+.trade-section-title {
+  margin: 0 0 8px;
+  font-family: var(--font-display);
+  font-size: 0.96rem;
+  color: var(--ink-primary);
+}
+
+.trade-partners-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-bottom: 16px;
+}
+
+.trade-partner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.trade-partner-row.is-selected {
+  border-color: rgba(235, 185, 85, 0.65);
+  background: rgba(235, 185, 85, 0.1);
+}
+
+.trade-partner-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.trade-offer-mini-back {
+  width: 30px;
+  height: 42px;
+  flex-shrink: 0;
+}
+
+.trade-offer-mini-back .card-back-crest {
+  display: none;
+}
+
+.trade-partner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trade-hand-picker {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 6px 4px;
+}
+
+.trade-card-option {
+  width: 74px;
+  height: 104px;
+  position: relative;
+}
+
+.trade-card-option .card-number {
+  font-size: 2.4rem;
+}
+
+.trade-card-option .card-btn.is-selected {
+  transform: translateY(-10px) scale(1.05);
+}
+
+.trade-card-option .card-btn.is-selected .card-face {
+  box-shadow: 0 0 0 3px var(--accent-gold), var(--shadow-card-lift);
+}
+
+.trade-privacy-box {
+  text-align: center;
+  padding: 20px 14px;
+  border-radius: 14px;
+  background: rgba(11, 22, 18, 0.72);
+  border: 1px dashed rgba(235, 185, 85, 0.4);
+}
+
+.trade-privacy-box h3 {
+  margin: 0 0 6px;
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+}
+
+.trade-privacy-box p {
+  margin: 0 0 14px;
+  font-size: 0.86rem;
+  color: var(--ink-secondary);
+}
+
+/* Alta-Hand Reveal Modal */
+.reveal-cards-row {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 6px 0 16px;
+}
+
+.reveal-card-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.reveal-card-box {
+  width: 82px;
+  height: 115px;
+}
+
+.reveal-card-box .card-number {
+  font-size: 2.7rem;
+}
+
+.reveal-card-owner {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.reveal-card-item.is-winner .reveal-card-box .card-face {
+  box-shadow: 0 0 0 3px var(--accent-gold), var(--shadow-card-lift);
+}
+
+.reveal-card-item.is-winner .reveal-card-owner {
+  color: var(--accent-gold);
+}
+
+.reveal-starter-banner {
+  margin: 0 0 8px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  background: var(--accent-gold-bg);
+  border: 1px solid rgba(235, 185, 85, 0.38);
+  color: var(--ink-primary);
+  font-size: 0.92rem;
+}
+
+/* Ultimatch Reward Picker Modal */
+.reward-choices {
+  display: flex;
+  justify-content: center;
+  gap: 22px;
+  margin: 14px 0 18px;
+  flex-wrap: wrap;
+}
+
+.reward-choice-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.reward-card-box {
+  width: 98px;
+  height: 137px;
+}
+
+.reward-card-box .card-number {
+  font-size: 3.1rem;
+}
+
+.reward-card-box .card-btn:hover:not(.is-selected) {
+  transform: translateY(-6px) scale(1.03);
+}
+
+.reward-card-box .card-btn.is-selected {
+  transform: translateY(-10px) scale(1.06);
+}
+
+.reward-card-box .card-btn.is-selected .card-face {
+  box-shadow: 0 0 0 3.5px var(--accent-gold), var(--shadow-card-lift);
+}
+
+.reward-dest-tag {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink-muted);
+}
+
+.reward-dest-tag.dest-hand {
+  background: rgba(235, 185, 85, 0.22);
+  color: var(--accent-gold);
+}
+
+.reward-dest-tag.dest-alta {
+  background: rgba(93, 211, 158, 0.16);
+  color: var(--accent-ok);
+}
+
+/* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
 @media (max-width: 960px) {
@@ -1508,13 +2224,22 @@ kbd {
   .hud-pill-optional {
     display: none;
   }
+
+  .tabletop.mode-multiplayer .hands-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 680px) {
   :root {
-    --card-w: clamp(54px, 16vw, 70px);
+    --card-w: clamp(50px, 14.5vw, 68px);
     --hand-card-w: clamp(54px, 14.5vw, 68px);
-    --pyramid-gap: 6px;
+    --pyramid-gap: 5px;
+  }
+
+  .tabletop.pyramid-6-rows {
+    --card-w: clamp(44px, 13vw, 60px);
+    --pyramid-gap: 4px;
   }
 
   .tabletop {
@@ -1535,15 +2260,22 @@ kbd {
     display: none;
   }
 
-  .rules-grid {
+  .rules-grid,
+  .mode-tabs,
+  .player-names-grid {
     grid-template-columns: 1fr;
+  }
+
+  .player-count-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .action-dock {
     padding: 10px 12px;
   }
 
-  .hand-tray {
+  .hand-tray,
+  .alta-tray {
     justify-content: flex-start;
   }
 }
