@@ -10,16 +10,19 @@ import {
 } from '../src/mqttTransport.js';
 
 /**
- * In-memory mock transport bus simulating multiple browser tabs / devices over WebRTC.
+ * In-memory mock transport bus simulating multiple browser tabs / devices over MQTT-WSS
+ * including broker-retained state slots (`publishRetained`).
  */
 function createMockBus() {
-  const rooms = new Map(); // roomCode -> Map<peerId, peerNode>
+  const rooms = new Map(); // roomCode -> { peers: Map<peerId, peerNode>, retained: Map<slotKey, { data, peerId }> }
   let peerSeq = 0;
 
   return async function transportFactory(roomCode) {
     const peerId = `peer_${++peerSeq}`;
-    if (!rooms.has(roomCode)) rooms.set(roomCode, new Map());
-    const peers = rooms.get(roomCode);
+    if (!rooms.has(roomCode)) {
+      rooms.set(roomCode, { peers: new Map(), retained: new Map() });
+    }
+    const { peers, retained } = rooms.get(roomCode);
 
     const node = {
       peerId,
@@ -30,7 +33,7 @@ function createMockBus() {
     };
     peers.set(peerId, node);
 
-    // Notify existing peers asynchronously (just like real WebRTC peer discovery)
+    // Notify existing peers asynchronously
     setTimeout(() => {
       for (const [otherId, other] of peers.entries()) {
         if (otherId === peerId) continue;
@@ -43,7 +46,6 @@ function createMockBus() {
       selfPeerId: peerId,
       onPeerJoin(cb) {
         node.joinCbs.push(cb);
-        // Replay existing peers
         for (const otherId of peers.keys()) {
           if (otherId !== peerId) setTimeout(() => cb(otherId), 0);
         }
@@ -59,6 +61,15 @@ function createMockBus() {
       },
       onMessage(cb) {
         node.msgCbs.push(cb);
+        // Replay broker-retained slots from other peers just like MQTT SUBACK!
+        const snapshot = [...retained.values()];
+        setTimeout(() => {
+          for (const item of snapshot) {
+            if (item.peerId !== peerId) {
+              cb(structuredClone(item.data), item.peerId);
+            }
+          }
+        }, 0);
         return () => {};
       },
       async send(data, targetPeerId = null) {
@@ -71,6 +82,19 @@ function createMockBus() {
         for (const [otherId, other] of peers.entries()) {
           if (otherId !== peerId) {
             other.msgCbs.forEach((cb) => cb(clone, peerId));
+          }
+        }
+      },
+      async publishRetained(slotKey, data) {
+        if (data === null) {
+          retained.delete(slotKey);
+          return;
+        }
+        const clone = structuredClone(data);
+        retained.set(slotKey, { data: clone, peerId });
+        for (const [otherId, other] of peers.entries()) {
+          if (otherId !== peerId) {
+            other.msgCbs.forEach((cb) => cb(structuredClone(clone), peerId));
           }
         }
       },
@@ -327,39 +351,57 @@ test('5-player online room: 6-row pyramid (21 cards), 4 cards each, 5 donations,
   }
 });
 
-test('MQTT 3.1.1 codec encodes CONNECT/SUBSCRIBE/PUBLISH and decodes split & coalesced frames', () => {
+test('MQTT 3.1.1 codec encodes CONNECT/SUBSCRIBE/PUBLISH (including RETAIN) and decodes split frames', () => {
   const conn = encodeConnect('um_client_1', 45);
   assert.equal(conn[0], 0x10);
-  const sub = encodeSubscribe(1, 'ultimatch/v2/r/abcd');
+  const sub = encodeSubscribe(1, 'ultimatch/v3/r/abcd/#');
   assert.equal(sub[0], 0x82);
 
-  // Coalesce CONNACK + SUBACK + PUBLISH (>128 byte payload to exercise multi-byte varint!)
+  // Coalesce CONNACK + SUBACK + live PUBLISH + retained PUBLISH + 0-byte retained clear
   const largePayload = JSON.stringify({ hello: 'world', pad: 'x'.repeat(300) });
-  const pub = encodePublish('ultimatch/v2/r/abcd', largePayload);
+  const pubLive = encodePublish('ultimatch/v3/r/abcd/live', largePayload, false);
+  const pubRetained = encodePublish('ultimatch/v3/r/abcd/s/lobby', '{"ok":1}', true);
+  const pubClear = encodePublish('ultimatch/v3/r/abcd/s/lobby', '', true);
+  assert.equal(pubLive[0], 0x30);
+  assert.equal(pubRetained[0], 0x31);
+  assert.equal(pubClear[0], 0x31);
+
   const connack = new Uint8Array([0x20, 0x02, 0x00, 0x00]);
   const suback = new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x00]);
 
-  const combined = new Uint8Array(connack.length + suback.length + pub.length);
-  combined.set(connack, 0);
-  combined.set(suback, connack.length);
-  combined.set(pub, connack.length + suback.length);
+  const total =
+    connack.length + suback.length + pubLive.length + pubRetained.length + pubClear.length;
+  const combined = new Uint8Array(total);
+  let off = 0;
+  for (const part of [connack, suback, pubLive, pubRetained, pubClear]) {
+    combined.set(part, off);
+    off += part.length;
+  }
 
   const packets = [];
   const push = createPacketDecoder((pkt) => packets.push(pkt));
 
-  // Feed byte-by-byte to stress-test streaming reassembly
+  // Feed 7 bytes at a time to stress-test streaming reassembly
   for (let i = 0; i < combined.length; i += 7) {
     push(combined.subarray(i, Math.min(combined.length, i + 7)));
   }
 
-  assert.equal(packets.length, 3);
+  assert.equal(packets.length, 5);
   assert.equal(packets[0].type, 'connack');
   assert.equal(packets[0].code, 0);
   assert.equal(packets[1].type, 'suback');
   assert.equal(packets[1].packetId, 1);
   assert.equal(packets[2].type, 'publish');
-  assert.equal(packets[2].topic, 'ultimatch/v2/r/abcd');
+  assert.equal(packets[2].topic, 'ultimatch/v3/r/abcd/live');
+  assert.equal(packets[2].retain, false);
   assert.equal(packets[2].payload, largePayload);
+  assert.equal(packets[3].type, 'publish');
+  assert.equal(packets[3].topic, 'ultimatch/v3/r/abcd/s/lobby');
+  assert.equal(packets[3].retain, true);
+  assert.equal(packets[3].payload, '{"ok":1}');
+  assert.equal(packets[4].type, 'publish');
+  assert.equal(packets[4].retain, true);
+  assert.equal(packets[4].payload, '');
 });
 
 test('deriveRoomCrypto encrypts and decrypts payloads per room code and rejects wrong rooms', async () => {
@@ -376,5 +418,161 @@ test('deriveRoomCrypto encrypts and decrypts payloads per room code and rejects 
 
   await assert.rejects(() => roomB.decrypt(encrypted));
 });
+
+test('frozen background browser (2 separate browsers on 1 phone): retained slots sync join, deal, and actions', async () => {
+  const bus = createMockBus();
+  const hostStorage = createMemoryStorage();
+  const guestStorage = createMemoryStorage();
+
+  // 1. Browser 1 (Host) opens room PHNE, then gets frozen when user switches to Browser 2
+  const host1 = new OnlineRoomController({
+    transportFactory: bus,
+    storage: hostStorage,
+    rng: () => 0.3,
+  });
+  await host1.hostRoom({ playerName: 'Jason', roomCode: 'PHNE' });
+  await tick();
+  const hostBackup1 = readHostBackup('PHNE', hostStorage);
+  await host1.disconnect({ clearSession: false }); // Browser 1 frozen/backgrounded!
+
+  // 2. Browser 2 (Guest) joins PHNE while Host is completely asleep
+  let guestLobby = null;
+  const guest1 = new OnlineRoomController({
+    transportFactory: bus,
+    storage: guestStorage,
+    onLobbyUpdate: (l) => {
+      guestLobby = l;
+    },
+  });
+  await guest1.joinRoom({ roomCode: 'PHNE', playerName: 'Player 2' });
+  await tick();
+
+  // Guest immediately sees Host in the retained lobby (NOT 0/5!) and knows join request is pending
+  assert.ok(guestLobby);
+  assert.equal(guestLobby.seats.length, 1);
+  assert.equal(guestLobby.seats[0].name, 'Jason');
+  assert.equal(guestLobby.viewerIndex, -1);
+
+  const guestTab = readTabSession(guestStorage);
+  await guest1.disconnect({ clearSession: false }); // User switches back to Browser 1!
+
+  // 3. Browser 1 (Host) wakes up -> receives Guest's retained hello -> seats Player 2 -> deals game while Guest sleeps
+  let hostView = null;
+  let hostErrors = [];
+  const host2 = new OnlineRoomController({
+    transportFactory: bus,
+    storage: hostStorage,
+    rng: () => 0.3,
+    onStateUpdate: (u) => {
+      hostView = u;
+    },
+    onError: (e) => {
+      hostErrors.push(e);
+    },
+  });
+  await host2.hostRoom({ playerName: 'Jason', restoreBackup: hostBackup1 });
+  await tick();
+
+  assert.equal(host2.seats.length, 2);
+  assert.equal(host2.seats[1].name, 'Player 2');
+
+  host2.startOnlineGame();
+  await tick();
+  assert.ok(hostView);
+  assert.equal(hostView.state.phase, 'donate');
+
+  const hostBackup2 = readHostBackup('PHNE', hostStorage);
+  await host2.disconnect({ clearSession: false }); // User switches back to Browser 2!
+
+  // 4. Browser 2 (Guest) wakes up -> immediately receives its own private dealt hand from retained seat slot!
+  let guestView = null;
+  const guest2 = new OnlineRoomController({
+    transportFactory: bus,
+    storage: guestStorage,
+    onStateUpdate: (u) => {
+      guestView = u;
+    },
+  });
+  await guest2.joinRoom({
+    roomCode: 'PHNE',
+    playerName: guestTab.playerName,
+    clientId: guestTab.clientId,
+  });
+  await tick();
+
+  assert.ok(guestView, 'Guest should receive dealt game immediately from retained seat slot');
+  assert.equal(guestView.viewerIndex, 1);
+  assert.equal(guestView.state.phase, 'donate');
+  assert.ok(guestView.state.players[1].hand.every((c) => c && c.id));
+  assert.ok(guestView.state.players[0].hand.every((c) => c === null));
+
+  // Guest submits a donation while Host is frozen!
+  const donateCardId = guestView.state.players[1].hand[0].id;
+  guest2.sendAction({ kind: 'donate', cardId: donateCardId });
+  await tick();
+  await guest2.disconnect({ clearSession: false }); // Switch back to Browser 1!
+
+  // 5. Browser 1 (Host) wakes up -> receives & processes Guest's retained donate action ONCE!
+  let hostView3 = null;
+  const host3 = new OnlineRoomController({
+    transportFactory: bus,
+    storage: hostStorage,
+    rng: () => 0.3,
+    onStateUpdate: (u) => {
+      hostView3 = u;
+    },
+    onError: (e) => {
+      hostErrors.push(e);
+    },
+  });
+  await host3.hostRoom({ playerName: 'Jason', restoreBackup: hostBackup2 });
+  await tick();
+
+  assert.ok(hostView3);
+  assert.equal(hostView3.state.pendingDonations.length, 1);
+  assert.equal(hostView3.state.pendingDonations[0].playerIndex, 1);
+  assert.equal(hostErrors.length, 0);
+
+  // Verify re-waking Host again does NOT double-process the retained donate action (actionId dedup!)
+  const hostBackup3 = readHostBackup('PHNE', hostStorage);
+  await host3.disconnect({ clearSession: false });
+  const host4 = new OnlineRoomController({
+    transportFactory: bus,
+    storage: hostStorage,
+    rng: () => 0.3,
+    onError: (e) => {
+      hostErrors.push(e);
+    },
+  });
+  await host4.hostRoom({ playerName: 'Jason', restoreBackup: hostBackup3 });
+  await tick();
+  assert.equal(host4.fullState.pendingDonations.length, 1);
+  assert.equal(hostErrors.length, 0);
+
+  // Verify returnToLobby clears seat slots and transitions a waking Guest cleanly back to lobby
+  host4.returnToLobby();
+  await tick();
+  let guestBackInLobby = null;
+  const guest3 = new OnlineRoomController({
+    transportFactory: bus,
+    storage: guestStorage,
+    onLobbyUpdate: (l) => {
+      guestBackInLobby = l;
+    },
+  });
+  await guest3.joinRoom({
+    roomCode: 'PHNE',
+    playerName: guestTab.playerName,
+    clientId: guestTab.clientId,
+  });
+  await tick();
+  assert.ok(guestBackInLobby);
+  assert.equal(guest3.status, 'lobby');
+  assert.equal(guestBackInLobby.seats.length, 2);
+
+  await host4.disconnect();
+  await guest3.disconnect();
+});
+
 
 

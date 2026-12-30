@@ -139,6 +139,10 @@ export class OnlineRoomController {
     this.fullState = null;
     this.undoStack = [];
     this.seq = 0;
+    this.roomSessionId = null;
+    this.createdAt = 0;
+    this.processedActionIds = new Set();
+    this.processedActionOrder = [];
 
     // Guest-owned state
     this.hostPeerId = null;
@@ -146,6 +150,7 @@ export class OnlineRoomController {
     this.guestSynced = false;
     this.viewerIndex = -1;
     this.lastSeq = -1;
+    this.actionSeq = 0;
     this.unsubs = [];
     this.helloTimer = null;
   }
@@ -174,6 +179,8 @@ export class OnlineRoomController {
         JSON.stringify({
           roomCode: this.roomCode,
           hostClientId: this.clientId,
+          roomSessionId: this.roomSessionId,
+          createdAt: this.createdAt,
           seats: this.seats.map((s) => ({
             clientId: s.clientId,
             name: s.name,
@@ -182,6 +189,7 @@ export class OnlineRoomController {
           rules: this.rules,
           fullState: this.fullState,
           seq: this.seq,
+          processedActionIds: this.processedActionOrder.slice(-200),
           savedAt: Date.now(),
         })
       );
@@ -229,10 +237,18 @@ export class OnlineRoomController {
     this.role = 'host';
     this.playerName = (playerName || 'Host').trim() || 'Host';
     this.clientId = restoreBackup?.hostClientId || generateClientId();
+    this.roomSessionId =
+      restoreBackup?.roomSessionId ||
+      `rs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    this.createdAt = restoreBackup?.createdAt || Date.now();
     this.rules = { ...DEFAULT_MULTIPLAYER_RULES, ...(restoreBackup?.rules || rules) };
     this.fullState = restoreBackup?.fullState || null;
     this.undoStack = [];
     this.seq = restoreBackup?.seq || 0;
+    this.processedActionOrder = Array.isArray(restoreBackup?.processedActionIds)
+      ? restoreBackup.processedActionIds.slice(-200)
+      : [];
+    this.processedActionIds = new Set(this.processedActionOrder);
 
     if (restoreBackup?.seats?.length) {
       this.seats = restoreBackup.seats.map((s) => ({
@@ -287,7 +303,8 @@ export class OnlineRoomController {
     this._safeSend({ type: 'host-announce', hostClientId: this.clientId, roomCode: this.roomCode });
 
     if (this.fullState) {
-      this._emitHostView();
+      this._publishRetainedLobby();
+      this._broadcastGameState();
     } else {
       this._broadcastLobby();
     }
@@ -310,11 +327,13 @@ export class OnlineRoomController {
     this.role = 'guest';
     this.playerName = (playerName || 'Player').trim() || 'Player';
     this.clientId = clientId || generateClientId();
+    this.roomSessionId = null;
     this.hostPeerId = null;
     this.hostClientId = null;
     this.guestSynced = false;
     this.viewerIndex = -1;
     this.lastSeq = -1;
+    this.actionSeq = 0;
 
     this._setStatus('connecting', `Connecting to room ${code}...`);
     this._saveTabSession();
@@ -334,13 +353,16 @@ export class OnlineRoomController {
     this.transportInfo = this.transport.transportLabel || 'Connected';
     this._attachGuestListeners();
 
-    // Send hello right away and keep retrying until Host confirms with lobby-sync or state-sync
-    this._sendGuestHello();
+    // Send live + broker-retained hello right away so even a sleeping Host receives it upon waking
+    this._sendGuestHello(true);
     this.helloTimer = setInterval(() => {
       if (!this.guestSynced && this.transport) {
-        this._sendGuestHello();
+        this._sendGuestHello(false);
       }
     }, 1200);
+    if (typeof this.helloTimer?.unref === 'function') {
+      this.helloTimer.unref();
+    }
 
     return { roomCode: this.roomCode, clientId: this.clientId };
   }
@@ -361,6 +383,20 @@ export class OnlineRoomController {
       }
     });
     this.unsubs = [];
+
+    if (clearSession && this.transport) {
+      if (this.role === 'host') {
+        await this._safePublishRetained('lobby', null);
+        for (const s of this.seats) {
+          if (s.clientId && s.clientId !== this.clientId) {
+            await this._safePublishRetained(`seat_${s.clientId}`, null);
+          }
+        }
+      } else if (this.role === 'guest' && this.clientId) {
+        await this._safePublishRetained(`hello_${this.clientId}`, null);
+        await this._safePublishRetained(`act_${this.clientId}`, null);
+      }
+    }
 
     if (this.transport) {
       try {
@@ -384,11 +420,14 @@ export class OnlineRoomController {
 
     this.role = null;
     this.roomCode = null;
+    this.roomSessionId = null;
     this.hostPeerId = null;
     this.guestSynced = false;
     this.fullState = null;
     this.seats = [];
     this.viewerIndex = -1;
+    this.processedActionIds.clear();
+    this.processedActionOrder = [];
     this._setStatus('idle');
   }
 
@@ -416,6 +455,7 @@ export class OnlineRoomController {
         }
         seat.connected = false;
         seat.peerId = null;
+        this.seq += 1;
         this.onToast(`${seat.name} disconnected (they can refresh to rejoin).`);
         if (this.fullState) {
           this._broadcastGameState();
@@ -437,7 +477,13 @@ export class OnlineRoomController {
         if (msg.type === 'hello') {
           this._handleHostHello(msg, peerId);
         } else if (msg.type === 'action') {
-          this._handleHostAction(msg.clientId, msg.action, peerId);
+          this._handleHostAction(
+            msg.clientId,
+            msg.action,
+            peerId,
+            msg.actionId || null,
+            msg.roomSessionId || null
+          );
         } else if (msg.type === 'ping') {
           this._handleHostPing(msg.clientId, msg.target);
         }
@@ -448,15 +494,18 @@ export class OnlineRoomController {
   _handleHostHello(msg, peerId) {
     const incomingId = String(msg.clientId || '').trim();
     const incomingName = String(msg.name || 'Player').trim().slice(0, 18) || 'Player';
-    if (!incomingId) return;
+    if (!incomingId || incomingId === this.clientId) return;
 
-    // Existing seat reconnecting (or second channel like WebRTC + BroadcastChannel for same tab)
+    // Ignore stale retained hello packets left over from an older room (>5 min before room creation)
+    if (msg.ts && this.createdAt && msg.ts < this.createdAt - 5 * 60 * 1000) return;
+
+    // Existing seat reconnecting (or second channel like MQTT + BroadcastChannel for same tab)
     const existingIdx = this.seats.findIndex((s) => s.clientId === incomingId);
     if (existingIdx !== -1) {
       const seat = this.seats[existingIdx];
+      const wasConnected = seat.connected;
       if (!seat.peerIds) seat.peerIds = new Set();
       seat.peerIds.add(peerId);
-      // Prefer WebRTC peerId when available, otherwise use whatever connected
       if (!seat.peerId || peerId.startsWith('rtc:')) {
         seat.peerId = peerId;
       }
@@ -464,6 +513,7 @@ export class OnlineRoomController {
       if (!this.fullState && incomingName) {
         seat.name = incomingName;
       }
+      if (!wasConnected) this.seq += 1;
       this._saveHostBackup();
 
       if (this.fullState) {
@@ -496,6 +546,7 @@ export class OnlineRoomController {
       connected: true,
       isHost: false,
     });
+    this.seq += 1;
     this._saveHostBackup();
     this.onToast(`${incomingName} joined room ${this.roomCode}!`);
     this._broadcastLobby(peerId);
@@ -504,6 +555,7 @@ export class OnlineRoomController {
   updateLobbyRules(rules) {
     if (this.role !== 'host' || this.fullState) return;
     this.rules = { ...DEFAULT_MULTIPLAYER_RULES, ...rules };
+    this.seq += 1;
     this._saveHostBackup();
     this._broadcastLobby();
   }
@@ -530,6 +582,7 @@ export class OnlineRoomController {
     this.seq += 1;
     this._setStatus('playing', `Room ${this.roomCode} live`);
     this._saveHostBackup();
+    this._publishRetainedLobby();
     this._broadcastGameState();
   }
 
@@ -538,15 +591,42 @@ export class OnlineRoomController {
     this.fullState = null;
     this.undoStack = [];
     this.seq += 1;
+    for (const s of this.seats) {
+      if (s.clientId && s.clientId !== this.clientId) {
+        this._safePublishRetained(`seat_${s.clientId}`, null);
+      }
+    }
     this._setStatus('lobby', `Room ${this.roomCode} lobby`);
     this._saveHostBackup();
     this._broadcastLobby();
   }
 
-  _handleHostAction(actorClientId, action, replyPeerId = null) {
+  _rememberActionId(actionId) {
+    if (!actionId) return true;
+    if (this.processedActionIds.has(actionId)) return false;
+    this.processedActionIds.add(actionId);
+    this.processedActionOrder.push(actionId);
+    if (this.processedActionOrder.length > 200) {
+      const oldest = this.processedActionOrder.shift();
+      this.processedActionIds.delete(oldest);
+    }
+    return true;
+  }
+
+  _handleHostAction(
+    actorClientId,
+    action,
+    replyPeerId = null,
+    actionId = null,
+    actionRoomSessionId = null
+  ) {
     if (!this.fullState || !action) return;
+    if (actionRoomSessionId && this.roomSessionId && actionRoomSessionId !== this.roomSessionId) {
+      return;
+    }
     const actorIndex = this.seats.findIndex((s) => s.clientId === actorClientId);
     if (actorIndex === -1) return;
+    if (!this._rememberActionId(actionId)) return;
 
     try {
       let next = null;
@@ -653,26 +733,33 @@ export class OnlineRoomController {
     }));
   }
 
-  _broadcastLobby(targetPeerId = null) {
-    const seatsSnapshot = this._publicSeatsSnapshot();
-    const localLobby = {
+  _buildLobbyWirePayload() {
+    return {
       type: 'lobby-sync',
       roomCode: this.roomCode,
       hostClientId: this.clientId,
-      seats: seatsSnapshot,
+      roomSessionId: this.roomSessionId,
+      seats: this._publicSeatsSnapshot(),
       rules: this.rules,
+      inGame: Boolean(this.fullState),
+      seq: this.seq,
+    };
+  }
+
+  _publishRetainedLobby() {
+    this._safePublishRetained('lobby', this._buildLobbyWirePayload());
+  }
+
+  _broadcastLobby(targetPeerId = null) {
+    const wirePayload = this._buildLobbyWirePayload();
+    const localLobby = {
+      ...wirePayload,
       viewerIndex: this.viewerIndex,
       isHost: true,
     };
     this.onLobbyUpdate(localLobby);
 
-    const wirePayload = {
-      type: 'lobby-sync',
-      roomCode: this.roomCode,
-      hostClientId: this.clientId,
-      seats: seatsSnapshot,
-      rules: this.rules,
-    };
+    this._safePublishRetained('lobby', wirePayload);
     if (targetPeerId) {
       this._safeSend(wirePayload, targetPeerId);
     }
@@ -695,21 +782,26 @@ export class OnlineRoomController {
 
   _sendStateToSeat(seatIdx, explicitPeerId = null) {
     const seat = this.seats[seatIdx];
-    const destPeerId = explicitPeerId || seat?.peerId;
-    if (!seat || !seat.connected || !destPeerId || seat.clientId === this.clientId) return;
+    if (!seat || !this.fullState || seat.clientId === this.clientId) return;
     const sanitized = sanitizeStateForPlayer(this.fullState, seatIdx);
-    this._safeSend(
-      {
-        type: 'state-sync',
-        roomCode: this.roomCode,
-        hostClientId: this.clientId,
-        seats: this._publicSeatsSnapshot(),
-        viewerIndex: seatIdx,
-        state: sanitized,
-        seq: this.seq,
-      },
-      destPeerId
-    );
+    const payload = {
+      type: 'state-sync',
+      targetClientId: seat.clientId,
+      roomCode: this.roomCode,
+      hostClientId: this.clientId,
+      roomSessionId: this.roomSessionId,
+      seats: this._publicSeatsSnapshot(),
+      viewerIndex: seatIdx,
+      state: sanitized,
+      seq: this.seq,
+    };
+    // Always update this seat's broker-retained slot so sleeping/refreshing mobile browsers sync immediately
+    this._safePublishRetained(`seat_${seat.clientId}`, payload);
+
+    const destPeerId = explicitPeerId || seat.peerId;
+    if (seat.connected && destPeerId) {
+      this._safeSend(payload, destPeerId);
+    }
   }
 
   _broadcastGameState() {
@@ -726,7 +818,7 @@ export class OnlineRoomController {
     this.unsubs.push(
       this.transport.onPeerJoin((peerId) => {
         this._safeSend(
-          { type: 'hello', clientId: this.clientId, name: this.playerName },
+          { type: 'hello', clientId: this.clientId, name: this.playerName, ts: Date.now() },
           peerId
         );
       })
@@ -756,16 +848,24 @@ export class OnlineRoomController {
           this.hostPeerId = peerId;
           this.hostClientId = msg.hostClientId;
           this._safeSend(
-            { type: 'hello', clientId: this.clientId, name: this.playerName },
+            { type: 'hello', clientId: this.clientId, name: this.playerName, ts: Date.now() },
             peerId
           );
         } else if (msg.type === 'lobby-sync') {
+          if (msg.seq != null && msg.seq < this.lastSeq) return;
+          if (msg.inGame && this.status === 'playing') return;
+
           this.hostPeerId = peerId;
           this.hostClientId = msg.hostClientId;
-          this.guestSynced = true;
+          if (msg.roomSessionId) this.roomSessionId = msg.roomSessionId;
           this.seats = msg.seats || [];
           this.rules = msg.rules || this.rules;
           this.viewerIndex = this.seats.findIndex((s) => s.clientId === this.clientId);
+          // Only mark synced once Host has actually added us to seats (keep retrying hello if Host is asleep)
+          this.guestSynced = this.viewerIndex !== -1;
+          if (msg.seq != null && !msg.inGame && msg.seq > this.lastSeq) {
+            this.lastSeq = msg.seq;
+          }
           this._setStatus('lobby', `Connected to room ${this.roomCode}`);
           this.onLobbyUpdate({
             roomCode: this.roomCode,
@@ -776,12 +876,17 @@ export class OnlineRoomController {
             isHost: false,
           });
         } else if (msg.type === 'state-sync') {
+          // Ignore retained state slots addressed to other seats
+          if (msg.targetClientId && msg.targetClientId !== this.clientId) return;
+          if (msg.seq != null && msg.seq < this.lastSeq) return;
+
           this.hostPeerId = peerId;
           this.hostClientId = msg.hostClientId;
+          if (msg.roomSessionId) this.roomSessionId = msg.roomSessionId;
           this.guestSynced = true;
           this.seats = msg.seats || [];
           this.viewerIndex = msg.viewerIndex;
-          if (msg.seq >= this.lastSeq) {
+          if (msg.seq != null && msg.seq >= this.lastSeq) {
             this.lastSeq = msg.seq;
           }
           this._setStatus('playing', `Connected to room ${this.roomCode}`);
@@ -803,11 +908,17 @@ export class OnlineRoomController {
     );
   }
 
-  _sendGuestHello() {
-    this._safeSend(
-      { type: 'hello', clientId: this.clientId, name: this.playerName },
-      this.hostPeerId || null
-    );
+  _sendGuestHello(publishRetained = false) {
+    const payload = {
+      type: 'hello',
+      clientId: this.clientId,
+      name: this.playerName,
+      ts: Date.now(),
+    };
+    if (publishRetained) {
+      this._safePublishRetained(`hello_${this.clientId}`, payload);
+    }
+    this._safeSend(payload, this.hostPeerId || null);
   }
 
   /* ========================================================================
@@ -818,14 +929,22 @@ export class OnlineRoomController {
       this._handleHostAction(this.clientId, action, null);
       return;
     }
-    if (!this.hostPeerId) {
-      this.onError('Still reconnecting to host — please wait a moment.');
+    if (!this.transport) {
+      this.onError('Still connecting to room — please wait a moment.');
       return;
     }
-    this._safeSend(
-      { type: 'action', clientId: this.clientId, action },
-      this.hostPeerId
-    );
+    const actionId = `${this.clientId}_${++this.actionSeq}_${Date.now().toString(36)}`;
+    const payload = {
+      type: 'action',
+      clientId: this.clientId,
+      actionId,
+      roomSessionId: this.roomSessionId,
+      action,
+    };
+    if (this.hostPeerId) {
+      this._safeSend(payload, this.hostPeerId);
+    }
+    this._safePublishRetained(`act_${this.clientId}`, payload);
   }
 
   sendPing(target) {
@@ -844,6 +963,15 @@ export class OnlineRoomController {
     if (!this.transport) return;
     Promise.resolve(this.transport.send(payload, targetPeerId)).catch(() => {
       // Ignore transient send errors when a peer disconnects mid-flight
+    });
+  }
+
+  _safePublishRetained(slotKey, payload) {
+    if (!this.transport || typeof this.transport.publishRetained !== 'function') {
+      return Promise.resolve();
+    }
+    return Promise.resolve(this.transport.publishRetained(slotKey, payload)).catch(() => {
+      // Ignore transient retained publish errors
     });
   }
 }

@@ -2053,6 +2053,9 @@ function renderLobbyModal() {
   } else if (online.seats.length === 0) {
     el.lobbyConnStatus.classList.add('is-warn');
     el.lobbyConnStatus.textContent = `Looking for host of room ${online.roomCode}${transportNote}... Make sure the host still has the room open.`;
+  } else if (online.viewerIndex === -1) {
+    el.lobbyConnStatus.classList.add('is-warn');
+    el.lobbyConnStatus.textContent = `Found ${online.seats[0]?.name || 'Host'}'s room${transportNote}! Join request sent — if you're hosting on this same phone, switch back to the host browser so it can confirm & deal.`;
   } else {
     el.lobbyConnStatus.textContent = `Connected to ${online.seats[0]?.name || 'Host'}'s room${transportNote}. Waiting for host to deal...`;
   }
