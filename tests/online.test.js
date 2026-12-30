@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OnlineRoomController, readHostBackup, readTabSession } from '../src/online.js';
+import {
+  encodeConnect,
+  encodeSubscribe,
+  encodePublish,
+  createPacketDecoder,
+  deriveRoomCrypto,
+} from '../src/mqttTransport.js';
 
 /**
  * In-memory mock transport bus simulating multiple browser tabs / devices over WebRTC.
@@ -319,4 +326,55 @@ test('5-player online room: 6-row pyramid (21 cards), 4 cards each, 5 donations,
     await c.disconnect();
   }
 });
+
+test('MQTT 3.1.1 codec encodes CONNECT/SUBSCRIBE/PUBLISH and decodes split & coalesced frames', () => {
+  const conn = encodeConnect('um_client_1', 45);
+  assert.equal(conn[0], 0x10);
+  const sub = encodeSubscribe(1, 'ultimatch/v2/r/abcd');
+  assert.equal(sub[0], 0x82);
+
+  // Coalesce CONNACK + SUBACK + PUBLISH (>128 byte payload to exercise multi-byte varint!)
+  const largePayload = JSON.stringify({ hello: 'world', pad: 'x'.repeat(300) });
+  const pub = encodePublish('ultimatch/v2/r/abcd', largePayload);
+  const connack = new Uint8Array([0x20, 0x02, 0x00, 0x00]);
+  const suback = new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x00]);
+
+  const combined = new Uint8Array(connack.length + suback.length + pub.length);
+  combined.set(connack, 0);
+  combined.set(suback, connack.length);
+  combined.set(pub, connack.length + suback.length);
+
+  const packets = [];
+  const push = createPacketDecoder((pkt) => packets.push(pkt));
+
+  // Feed byte-by-byte to stress-test streaming reassembly
+  for (let i = 0; i < combined.length; i += 7) {
+    push(combined.subarray(i, Math.min(combined.length, i + 7)));
+  }
+
+  assert.equal(packets.length, 3);
+  assert.equal(packets[0].type, 'connack');
+  assert.equal(packets[0].code, 0);
+  assert.equal(packets[1].type, 'suback');
+  assert.equal(packets[1].packetId, 1);
+  assert.equal(packets[2].type, 'publish');
+  assert.equal(packets[2].topic, 'ultimatch/v2/r/abcd');
+  assert.equal(packets[2].payload, largePayload);
+});
+
+test('deriveRoomCrypto encrypts and decrypts payloads per room code and rejects wrong rooms', async () => {
+  const roomA = await deriveRoomCrypto('K7M2');
+  const roomB = await deriveRoomCrypto('Z9Q4');
+
+  assert.notEqual(roomA.topic, roomB.topic);
+  const sample = { kind: 'msg', from: 'p_1', data: { hand: ['red-5', 'blue-3'] } };
+  const encrypted = await roomA.encrypt(sample);
+  assert.ok(!encrypted.includes('red-5'));
+
+  const decrypted = await roomA.decrypt(encrypted);
+  assert.deepEqual(decrypted, sample);
+
+  await assert.rejects(() => roomB.decrypt(encrypted));
+});
+
 

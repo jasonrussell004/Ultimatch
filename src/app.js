@@ -531,7 +531,7 @@ async function hostOnlineRoom(displayName, restoreBackup = null) {
 
   const ctrl = ensureOnlineController();
   setOnlineButtonsBusy(true, 'host');
-  setOnlineSetupStatus('Opening room and connecting to WebRTC relays...', 'warn');
+  setOnlineSetupStatus('Opening room and connecting to live relays...', 'warn');
   try {
     online.active = true;
     online.isHost = true;

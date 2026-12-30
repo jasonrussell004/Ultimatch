@@ -1,11 +1,10 @@
 /**
- * Ultimatch Online Multiplayer — Zero-Backend WebRTC Room Controller (Trystero 0.27)
+ * Ultimatch Online Multiplayer — Zero-Backend Encrypted WebSocket Room Controller
  *
- * Host-authoritative peer-to-peer architecture tailored for static GitHub Pages:
- * - No backend servers, accounts, or API keys required.
- * - Uses Trystero 0.27 (encrypted multi-relay WebRTC signaling) loaded lazily on demand,
- *   with multi-CDN + Nostr/MQTT fallback and a same-browser BroadcastChannel bridge so
- *   both cross-device internet play and same-browser multi-tab testing connect reliably.
+ * Host-authoritative architecture tailored for static GitHub Pages:
+ * - Zero external servers, accounts, API keys, or CDN dependencies.
+ * - Uses encrypted MQTT-over-WSS across redundant public brokers (EMQX, HiveMQ, Mosquitto)
+ *   plus a same-browser BroadcastChannel bridge, bypassing mobile WebRTC NAT/firewall failures.
  * - Host runs the pure rules engine (`src/engine.js`) and sends each player a sanitized state
  *   containing only the public board + that player's private hand.
  * - Supports browser refresh recovery for BOTH guests and the host.
@@ -21,16 +20,8 @@ import {
   resolveUltimatchReward,
   sanitizeStateForPlayer,
 } from './engine.js';
+import { createMqttRelayTransport } from './mqttTransport.js';
 
-export const TRYSTERO_CANDIDATE_URLS = Object.freeze([
-  { label: 'Nostr (esm.run)', url: 'https://esm.run/trystero@0.27.0' },
-  { label: 'Nostr (jsDelivr)', url: 'https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm' },
-  { label: 'Nostr (esm.sh)', url: 'https://esm.sh/trystero@0.27.0' },
-  { label: 'MQTT (esm.run)', url: 'https://esm.run/@trystero-p2p/mqtt@0.27.0' },
-  { label: 'MQTT (jsDelivr)', url: 'https://cdn.jsdelivr.net/npm/@trystero-p2p/mqtt@0.27.0/+esm' },
-]);
-
-const APP_ID = 'jasonrussell004.github.io/ultimatch';
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const TAB_SESSION_KEY = 'ultimatch_online_tab_session_v1';
 const HOST_BACKUP_PREFIX = 'ultimatch_host_backup_v1_';
@@ -58,206 +49,6 @@ export function generateClientId() {
     return `u_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
   }
   return `u_${Math.random().toString(36).slice(2, 14)}`;
-}
-
-async function loadTrysteroModule() {
-  let lastErr = null;
-  for (const candidate of TRYSTERO_CANDIDATE_URLS) {
-    try {
-      const mod = await import(candidate.url);
-      if (typeof mod?.joinRoom === 'function') {
-        return { joinRoom: mod.joinRoom, getRelaySockets: mod.getRelaySockets, label: candidate.label };
-      }
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw new Error(
-    `Could not load WebRTC networking module from CDN (${lastErr?.message || 'network blocked'}).`
-  );
-}
-
-/**
- * Default browser hybrid transport:
- * 1. Trystero 0.27 WebRTC for cross-device internet multiplayer (with multi-CDN fallback).
- * 2. BroadcastChannel bridge for instant <5ms same-browser multi-tab connectivity.
- */
-export async function createTrysteroTransport(roomCode, onStatus = () => {}) {
-  const localTabId = `tab_${Math.random().toString(36).slice(2, 10)}`;
-  const joinCbs = new Set();
-  const leaveCbs = new Set();
-  const msgCbs = new Set();
-  const errCbs = new Set();
-  const knownPeers = new Set();
-  const rtcUnsubs = [];
-
-  let bc = null;
-  let rtcRoom = null;
-  let rtcAction = null;
-  let rtcSelfPeerId = null;
-  let transportLabel = 'Local tabs only';
-
-  const emitJoin = (prefixedId) => {
-    if (knownPeers.has(prefixedId)) return;
-    knownPeers.add(prefixedId);
-    joinCbs.forEach((cb) => cb(prefixedId));
-  };
-
-  const emitLeave = (prefixedId) => {
-    if (!knownPeers.has(prefixedId)) return;
-    knownPeers.delete(prefixedId);
-    leaveCbs.forEach((cb) => cb(prefixedId));
-  };
-
-  const emitMsg = (data, prefixedId) => {
-    msgCbs.forEach((cb) => cb(data, prefixedId));
-  };
-
-  // 1. Same-browser BroadcastChannel bridge (instant tab-to-tab testing on one device)
-  if (typeof BroadcastChannel !== 'undefined') {
-    bc = new BroadcastChannel(`ultimatch-local-${roomCode}`);
-    bc.onmessage = (event) => {
-      const env = event.data;
-      if (!env || env.from === localTabId) return;
-      if (env.to && env.to !== localTabId) return;
-      const peerKey = `bc:${env.from}`;
-      if (env.kind === 'bc-join') {
-        emitJoin(peerKey);
-        bc.postMessage({ kind: 'bc-here', from: localTabId, to: env.from });
-      } else if (env.kind === 'bc-here') {
-        emitJoin(peerKey);
-      } else if (env.kind === 'bc-leave') {
-        emitLeave(peerKey);
-      } else if (env.kind === 'bc-msg') {
-        emitJoin(peerKey);
-        emitMsg(env.data, peerKey);
-      }
-    };
-    bc.postMessage({ kind: 'bc-join', from: localTabId });
-  }
-
-  // 2. Internet WebRTC via Trystero 0.27
-  onStatus('Connecting to WebRTC signaling relays...');
-  try {
-    const { joinRoom, label } = await loadTrysteroModule();
-    transportLabel = label;
-
-    rtcRoom = joinRoom(
-      {
-        appId: APP_ID,
-        identity: 'none',
-      },
-      `room-${roomCode}`
-    );
-
-    const self = await rtcRoom.getSelf();
-    rtcSelfPeerId = `rtc:${self.peerId}`;
-    rtcAction = rtcRoom.makeAction('um');
-
-    rtcUnsubs.push(
-      rtcRoom.onPeerJoin(({ peerId }) => emitJoin(`rtc:${peerId}`), { replay: true })
-    );
-    rtcUnsubs.push(rtcRoom.onPeerLeave(({ peerId }) => emitLeave(`rtc:${peerId}`)));
-    rtcUnsubs.push(
-      rtcRoom.onError((err) => {
-        errCbs.forEach((cb) => cb(err));
-      })
-    );
-    rtcUnsubs.push(
-      rtcAction.onMessage((data, { peerId }) => {
-        const key = `rtc:${peerId}`;
-        emitJoin(key);
-        emitMsg(data, key);
-      })
-    );
-    onStatus(`Online via ${label}`);
-  } catch (err) {
-    // If BroadcastChannel exists, keep local tabs working while surfacing the WebRTC warning
-    errCbs.forEach((cb) => cb(err));
-    if (!bc) {
-      throw err;
-    }
-    onStatus(`WebRTC unavailable (${err.message}); local same-browser tabs only`);
-  }
-
-  return {
-    selfPeerId: rtcSelfPeerId || `bc:${localTabId}`,
-    transportLabel,
-    onPeerJoin(cb) {
-      joinCbs.add(cb);
-      for (const existing of knownPeers) {
-        setTimeout(() => cb(existing), 0);
-      }
-      return () => joinCbs.delete(cb);
-    },
-    onPeerLeave(cb) {
-      leaveCbs.add(cb);
-      return () => leaveCbs.delete(cb);
-    },
-    onError(cb) {
-      errCbs.add(cb);
-      return () => errCbs.delete(cb);
-    },
-    onMessage(cb) {
-      msgCbs.add(cb);
-      return () => msgCbs.delete(cb);
-    },
-    async send(data, targetPeerId = null) {
-      if (targetPeerId) {
-        if (targetPeerId.startsWith('bc:')) {
-          if (bc) {
-            bc.postMessage({
-              kind: 'bc-msg',
-              from: localTabId,
-              to: targetPeerId.slice(3),
-              data,
-            });
-          }
-          return;
-        }
-        if (targetPeerId.startsWith('rtc:') && rtcAction) {
-          return rtcAction.send(data, { target: targetPeerId.slice(4) });
-        }
-        return;
-      }
-
-      // Broadcast over both channels
-      if (bc) {
-        bc.postMessage({ kind: 'bc-msg', from: localTabId, to: null, data });
-      }
-      if (rtcAction) {
-        await rtcAction.send(data);
-      }
-    },
-    async leave() {
-      rtcUnsubs.forEach((fn) => {
-        try {
-          fn();
-        } catch {
-          // ignore
-        }
-      });
-      rtcUnsubs.length = 0;
-
-      if (bc) {
-        try {
-          bc.postMessage({ kind: 'bc-leave', from: localTabId });
-          bc.close();
-        } catch {
-          // ignore
-        }
-        bc = null;
-      }
-      if (rtcRoom) {
-        try {
-          await rtcRoom.leave();
-        } catch {
-          // ignore
-        }
-        rtcRoom = null;
-      }
-    },
-  };
 }
 
 /**
@@ -322,7 +113,7 @@ export function readGuestSeatHint(roomCode, storage = getDefaultStorage()) {
  */
 export class OnlineRoomController {
   constructor(options = {}) {
-    this.transportFactory = options.transportFactory || createTrysteroTransport;
+    this.transportFactory = options.transportFactory || createMqttRelayTransport;
     this.storage = options.storage || getDefaultStorage();
     this.rng = options.rng || Math.random;
 
