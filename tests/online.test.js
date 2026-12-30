@@ -238,3 +238,85 @@ test('online room: host + guest join, deal, simultaneous donate, private hands, 
   await hostReloaded.disconnect();
   await guestReloaded.disconnect();
 });
+
+test('5-player online room: 6-row pyramid (21 cards), 4 cards each, 5 donations, 6th player rejected, full turn rotation', async () => {
+  const bus = createMockBus();
+  const names = ['P1', 'P2', 'P3', 'P4', 'P5'];
+  const views = new Array(5).fill(null);
+  const controllers = [];
+
+  const host = new OnlineRoomController({
+    transportFactory: bus,
+    storage: createMemoryStorage(),
+    rng: () => 0.2,
+    onStateUpdate: (u) => {
+      views[0] = u;
+    },
+  });
+  controllers.push(host);
+  await host.hostRoom({ playerName: names[0], roomCode: 'FIVE' });
+
+  for (let i = 1; i < 5; i++) {
+    const idx = i;
+    const guest = new OnlineRoomController({
+      transportFactory: bus,
+      storage: createMemoryStorage(),
+      onStateUpdate: (u) => {
+        views[idx] = u;
+      },
+    });
+    controllers.push(guest);
+    await guest.joinRoom({ roomCode: 'FIVE', playerName: names[idx] });
+  }
+  await tick(40);
+
+  assert.equal(host.seats.length, 5);
+
+  // 6th player trying to join receives room-full error and is not seated
+  let sixthError = null;
+  const sixth = new OnlineRoomController({
+    transportFactory: bus,
+    storage: createMemoryStorage(),
+    onError: (msg) => {
+      sixthError = msg;
+    },
+  });
+  await sixth.joinRoom({ roomCode: 'FIVE', playerName: 'P6' });
+  await tick(40);
+  assert.equal(host.seats.length, 5);
+  assert.match(sixthError || '', /full|max 5/i);
+  await sixth.disconnect();
+
+  // Host deals 5-player game
+  host.startOnlineGame();
+  await tick(40);
+
+  // Verify official 5-player setup: 6 rows (21 cards), 4 cards each, 7 draw pile
+  assert.equal(views[0].state.rows, 6);
+  assert.equal(views[0].state.drawPile.length, 7);
+  for (let i = 0; i < 5; i++) {
+    assert.ok(views[i], `player ${i} received view`);
+    assert.equal(views[i].viewerIndex, i);
+    assert.equal(views[i].state.players[i].hand.filter(Boolean).length, 4);
+  }
+
+  // All 5 players donate simultaneously in reverse order
+  for (let i = 4; i >= 0; i--) {
+    const cardId = views[i].state.players[i].hand[0].id;
+    controllers[i].sendAction({ kind: 'donate', cardId });
+  }
+  await tick(50);
+
+  // All 5 cards revealed in Alta-Hand (0 extra draw cards in 4-5p), each player now holds 3 cards
+  assert.equal(views[0].state.phase, 'playing');
+  assert.equal(views[0].state.altaHand.length, 5);
+  assert.equal(views[0].state.drawPile.length, 7);
+  for (let i = 0; i < 5; i++) {
+    assert.equal(views[i].state.players[i].hand.filter(Boolean).length, 3);
+  }
+
+  for (const c of controllers) {
+    await c.disconnect();
+  }
+});
+

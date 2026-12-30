@@ -2032,7 +2032,7 @@ function renderLobbyModal() {
   el.lobbyTitle.textContent = online.inLobby ? 'Online Room Lobby' : `Online Room · ${online.roomCode}`;
   el.lobbySubtitle.textContent = online.inLobby
     ? online.isHost
-      ? 'Share the invite link or room code with 1–4 friends, then click Deal Game.'
+      ? 'Share the invite link or room code (2–5 players total), then click Deal Game.'
       : 'Connected! Waiting for the host to start the game...'
     : 'Game is live! Anyone who refreshes can rejoin automatically with this room link.';
 

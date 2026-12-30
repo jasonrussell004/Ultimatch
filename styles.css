@@ -1146,7 +1146,7 @@ button:focus-visible,
 
 .hand-tray {
   display: flex;
-  justify-content: center;
+  justify-content: safe center;
   align-items: flex-end;
   min-height: calc(var(--hand-card-h) + 22px);
   padding: 18px 8px 4px;
@@ -1693,7 +1693,7 @@ kbd {
 
 .alta-tray {
   display: flex;
-  justify-content: center;
+  justify-content: safe center;
   align-items: flex-end;
   gap: 10px;
   min-height: calc(var(--hand-card-h) * 0.88 + 14px);
